@@ -304,14 +304,14 @@ def build_earnings(profile, metric_sections, financials):
     }
 
 
-def full_year_run(financials):
-    """Up to five full years in a row, oldest first."""
+def full_year_run(financials, limit=SNAPSHOT_YEARS):
+    """Full years in a row, oldest first, up to the limit."""
     by_year = {r["fiscalYear"]: r for r in financials.get("annualReports") or [] if _is_number(r.get(SUMMARY, {}).get("revenue"))}
     if not by_year or max(by_year) - 1 not in by_year:
         raise ValueError("This company does not have two full years of revenue here to compare.")
     last = max(by_year)
     years = [last]
-    while len(years) < SNAPSHOT_YEARS and years[0] - 1 in by_year:  # no gaps, or yearly growth is wrong
+    while len(years) < limit and years[0] - 1 in by_year:  # no gaps, or yearly growth is wrong
         years.insert(0, years[0] - 1)
     return [by_year[y] for y in years]
 
@@ -745,14 +745,24 @@ def _last_four_quarters(financials):
     return run if all(run) else None
 
 
+def _check_price(book, profile, price, currency):
+    if not 0 < price < float("inf"):
+        raise ValueError("The price must be a number above zero.")
+    if currency.upper() != (book.currency or "").upper():
+        raise ValueError("%s reports in %s, but the price is in %s. This check needs both in the same currency." % (profile["name"], book.currency, currency.upper()))
+
+
+def _add_price(book, price, today):
+    book.facts["price"] = {"label": "Share price entered", "period": today, "value": price, "kind": "input",
+                           "display": display(price, "MONETARY_PER_SHARE", "unscaled", book.currency),
+                           "sources": [{"note": "Share price entered by the user on %s, not checked" % today}]}
+
+
 def build_valuation(profile, metric_sections, financials, price, currency, today):
     if NOT_FOR.search("%s %s" % (profile.get("sector") or "", profile.get("subsector") or "")):
         raise ValueError("This check does not suit banks, insurers or lenders: free cash flow and net debt mean something else for them.")
-    if not 0 < price < float("inf"):
-        raise ValueError("The price must be a number above zero.")
     book = FactBook(financials, metric_sections)
-    if currency.upper() != (book.currency or "").upper():
-        raise ValueError("%s reports in %s, but the price is in %s. This check needs both in the same currency." % (profile["name"], book.currency, currency.upper()))
+    _check_price(book, profile, price, currency)
     years = full_year_run(financials)
     quarters = _last_four_quarters(financials)
     # Quarters older than the newest full year would be out of date.
@@ -764,9 +774,7 @@ def build_valuation(profile, metric_sections, financials, price, currency, today
     notes, facts = [], book.facts
     money = lambda v: display(v, "MONETARY", None, book.currency)
 
-    facts["price"] = {"label": "Share price entered", "period": today, "value": price, "kind": "input",
-                      "display": display(price, "MONETARY_PER_SHARE", "unscaled", book.currency),
-                      "sources": [{"note": "Share price entered by the user on %s, not checked" % today}]}
+    _add_price(book, price, today)
     assumed = {"sources": [{"note": "Assumptions of this check: growth for %d years, then %s a year for ever, discounted at the rate shown" % (GROWTH_YEARS, _percent(TERMINAL_GROWTH))}]}
 
     def add(fact_id, label, value, shown, inputs, kind="calculated"):
@@ -889,4 +897,229 @@ def build_valuation(profile, metric_sections, financials, price, currency, today
         "tables": [t for t in tables if t["rows"]],
         "notes": notes,
         "requiredSections": ["In short", "What you pay", "What the price assumes", "What to watch"],
+    }
+
+
+BALANCE = "balanceSheet"
+LENS_YEARS = 10
+RECORD_YEARS = 5
+LENS_WARNING = ("These checklists are our own reading of published ideas. The people named, their publishers and their companies have not "
+                "reviewed or endorsed this. Meeting a test is not a reason to buy, and missing one is not a reason to sell.")
+LENSES = (
+    ("graham", "Ideas from Benjamin Graham", "Tests adapted from Benjamin Graham, The Intelligent Investor, chapter on the defensive investor. "
+     "Changed here: total debt instead of long-term debt, and ten years of dividends instead of twenty. His size test is left out."),
+    ("buffett", "Ideas from Warren Buffett", "Tests based on ideas in Warren Buffett's letters to Berkshire Hathaway shareholders: steady earnings, good returns on "
+     "equity with little debt, and cash the owners could take out. He published no checklist. The limits are ours."),
+    ("lynch", "Ideas from Peter Lynch", "Tests based on ideas in Peter Lynch, One Up on Wall Street: a price/earnings ratio no higher than the growth rate, "
+     "low debt, and inventory that does not outgrow sales. The growth and debt limits are ours."),
+)
+
+
+def _shares_jump(shares):
+    """A split or a merger: per-share and share-count comparisons across it mean nothing."""
+    return any(not 0.7 < b["value"] / a["value"] < 1.4 for a, b in zip(shares, shares[1:]) if a["value"] > 0)
+
+
+def build_lens(profile, metric_sections, financials, price=None, currency=None, today=None):
+    if NOT_FOR.search("%s %s" % (profile.get("sector") or "", profile.get("subsector") or "")):
+        raise ValueError("These checklists do not suit banks, insurers or lenders: debt and current assets mean something else for them.")
+    book = FactBook(financials, metric_sections)
+    if price is not None:
+        _check_price(book, profile, price, currency)
+        _add_price(book, price, today)
+    run = full_year_run(financials, LENS_YEARS)
+    now, facts, notes = run[-1], book.facts, []
+    last = now["fiscalYear"]
+    money = lambda v: display(v, "MONETARY", None, book.currency)
+    rows = {name: [] for name, _, _ in LENSES}
+    rules = {name: {"sources": [{"note": text}]} for name, _, text in LENSES}
+
+    def series(key, years, section=SUMMARY):
+        """The metric for each of the last so many years, or None when any year is missing."""
+        if len(run) < years:
+            return None
+        found = [book.reported("%s.%s" % (key, r["fiscalYear"]), r, section, key) for r in run[-years:]]
+        return found if all(found) else None
+
+    def test(lens, name, need, inputs, value=None, shown=None, met=None, why="data missing"):
+        """One row. Without a value the test is shown as not tested, never as failed."""
+        fact_id = "%s.%s" % (lens, name)
+        tested = met is not None
+        if tested:
+            _calculated(book, fact_id, need, period_name(now), value, shown, inputs)
+        result = _calculated(book, fact_id + ".result", need, period_name(now), None if not tested else int(met),
+                             "Not tested: " + why if not tested else "Met" if met else "Not met",
+                             [rules[lens]] + (list(inputs) if tested else []), "result")
+        rows[lens].append({"label": need, "cells": [fact_id if tested else None, result]})
+
+    def ratio_test(lens, name, need, top, bottom, passes, show, why="data missing"):
+        if top and bottom and bottom["value"] > 0:
+            value = top["value"] / bottom["value"]
+            test(lens, name, need, (top, bottom), value, show(value), passes(value))
+        else:
+            test(lens, name, need, (), why=why)
+
+    one = lambda key, section=SUMMARY: (series(key, 1, section) or [None])[0]
+    times = lambda v: "%.1fx" % v
+    profits, cash = series("net_profit_to_parent", LENS_YEARS), series("freeCashFlow", LENS_YEARS)
+    shares10 = series("sharesDiluted", LENS_YEARS)
+    equity = one("equity")
+
+    # The price tests share one company value, from the newest share count.
+    cap = None
+    if price is not None:
+        reports = [r for r in (financials.get("quarterlyReports") or []) + [now]
+                   if _date(r) and _is_number(r.get(SUMMARY, {}).get("sharesDiluted"))]
+        newest = max(reports, key=_date) if reports else None
+        count = book.reported("shares", newest, SUMMARY, "sharesDiluted") if newest else None
+        if not count or count["value"] <= 0:
+            raise ValueError("%s has no recent share count here, so the price cannot be used. Leave it out to run the other tests." % profile["name"])
+        count["display"] = _scaled(count["value"])
+        cap = facts[_calculated(book, "marketCap", "Market value of the shares", period_name(newest), price * count["value"], money(price * count["value"]), (facts["price"], count))]
+    no_price = "no price entered" if price is None else "data missing"
+
+    # Graham
+    assets, owed = one("totalCurrentAssets", BALANCE), one("totalCurrentLiabilities", BALANCE) or one("currentLiabilities")
+    utility = (profile.get("sector") or "").lower() == "utilities"
+    if utility:
+        test("graham", "currentRatio", "Current assets at least 2x current liabilities", (), why="the book has other rules for utilities")
+        test("graham", "debt", "Total debt no more than net current assets", (), why="the book has other rules for utilities")
+    else:
+        ratio_test("graham", "currentRatio", "Current assets at least 2x current liabilities", assets, owed, lambda v: v >= 2, lambda v: "%.2fx" % v)
+        debt = one("totalDebt")
+        if assets and owed and debt:
+            spare = assets["value"] - owed["value"]
+            test("graham", "debt", "Total debt no more than net current assets", (debt, assets, owed), spare,
+                 "%s debt, %s net current assets" % (money(debt["value"]), money(spare)), debt["value"] <= spare)
+        else:
+            test("graham", "debt", "Total debt no more than net current assets", ())
+    if profits:
+        good = sum(f["value"] > 0 for f in profits)
+        test("graham", "profitYears", "A profit in each of the last 10 years", profits, good, "%d of %d years" % (good, LENS_YEARS), good == LENS_YEARS)
+    else:
+        test("graham", "profitYears", "A profit in each of the last 10 years", (), why="needs ten years of data")
+    dividends = [book.reported("dividendsPaidCf.%s" % r["fiscalYear"], r, SUMMARY, "dividendsPaidCf") for r in run]
+    paid = sum(bool(f) and f["value"] < 0 for f in dividends)
+    if len(run) == LENS_YEARS and all(dividends):
+        test("graham", "dividendYears", "A dividend in each of the last 10 years", dividends, paid, "%d of %d years" % (paid, LENS_YEARS), paid == LENS_YEARS)
+    else:  # a missing value can mean no dividend or no data, so it is not called a failure
+        test("graham", "dividendYears", "A dividend in each of the last 10 years", (), why="no dividend figure for every year")
+    eps = series("epsDiluted", LENS_YEARS)
+    need = "Earnings per share up by a third or more in 10 years, on three-year averages"
+    if eps and shares10 and not _shares_jump(shares10):
+        early, late = (sum(f["value"] for f in part) / 3 for part in (eps[:3], eps[-3:]))
+        if early > 0:
+            test("graham", "epsGrowth", need, eps[:3] + eps[-3:], late / early - 1, _percent(late / early - 1), late / early - 1 >= 1 / 3)
+        else:
+            test("graham", "epsGrowth", need, (), why="losses in the first years")
+    else:
+        test("graham", "epsGrowth", need, (), why="share count jumped, as after a split or merger" if eps and shares10 else "needs ten years of data")
+    three, average = series("net_profit_to_parent", 3), None
+    if three:
+        value = sum(f["value"] for f in three) / 3
+        average = facts[_calculated(book, "profit3", "Net profit, three-year average", period_name(now), value, money(value), three)]
+    ratio_test("graham", "pe", "Price no more than 15x three-year average earnings", cap, average, lambda v: v <= 15, times,
+               no_price if not (cap and average) else "average earnings were negative")
+    need = "Price/book no more than 1.5x, or price/earnings times price/book no more than 22.5"
+    if cap and equity and equity["value"] > 0:
+        book_value = cap["value"] / equity["value"]
+        product = cap["value"] / average["value"] * book_value if average and average["value"] > 0 else None
+        test("graham", "pb", need, [cap, equity] + ([average] if product else []), book_value,
+             times(book_value) + (" price/book, product %.1f" % product if product else " price/book"), book_value <= 1.5 or bool(product and product <= 22.5))
+    else:
+        test("graham", "pb", need, (), why=no_price if not (cap and equity) else "equity is negative")
+
+    # Buffett
+    if profits:
+        falls = [(b["value"] / a["value"] - 1, b["period"]) for a, b in zip(profits, profits[1:]) if a["value"] > 0]
+        worst, year = min(falls) if falls else (0, "")
+        steady = all(f["value"] > 0 for f in profits) and worst >= -0.25
+        shown = "worst year %s in %s" % (_percent(worst), year) if all(f["value"] > 0 for f in profits) else "losses in %d of %d years" % (sum(f["value"] <= 0 for f in profits), LENS_YEARS)
+        test("buffett", "steady", "Steady earnings: no loss, and no fall of more than 25%, in 10 years", profits, worst, shown, steady)
+    else:
+        test("buffett", "steady", "Steady earnings: no loss, and no fall of more than 25%, in 10 years", (), why="needs ten years of data")
+    for name, key, limit, label in (("roe", "roe", 0.15, "Return on equity at least 15% in each of the last 5 years"),
+                                    ("roic", "roic", 0.12, "Return on invested capital at least 12% in each of the last 5 years")):
+        found = series(key, 5)
+        if found:
+            low = min(found, key=lambda f: f["value"])
+            test("buffett", name, label, found, low["value"], "lowest %s in %s" % (_percent(low["value"]), low["period"]), low["value"] >= limit)
+        else:
+            test("buffett", name, label, (), why="not meaningful or missing in some years")
+    net, recent = one("netDebt"), series("freeCashFlow", 5)
+    need = "Net debt no more than three years of average free cash flow"
+    if net and net["value"] <= 0:
+        test("buffett", "debt", need, (net,), 0, "no net debt", True)
+    elif net and recent:
+        value = sum(f["value"] for f in recent) / 5
+        test("buffett", "debt", need, [net] + recent, net["value"] / value if value > 0 else None,
+             "%.1f years" % (net["value"] / value) if value > 0 else "average cash flow was negative", value > 0 and net["value"] / value <= 3)
+    else:
+        test("buffett", "debt", need, ())
+    if cash:
+        good = sum(f["value"] > 0 for f in cash)
+        test("buffett", "cashYears", "Positive free cash flow in each of the last 10 years", cash, good, "%d of %d years" % (good, LENS_YEARS), good == LENS_YEARS)
+    else:
+        test("buffett", "cashYears", "Positive free cash flow in each of the last 10 years", (), why="needs ten years of data")
+
+    # Lynch
+    six, growth = series("net_profit_to_parent", 6), None
+    need = "Net profit up at least 10% a year over 5 years"
+    if six and six[0]["value"] > 0 and six[-1]["value"] > 0:
+        value = (six[-1]["value"] / six[0]["value"]) ** (1 / 5) - 1
+        test("lynch", "growth", need, (six[0], six[-1]), value, _percent(value) + " a year", value >= 0.10)
+        growth = facts["lynch.growth"]
+    else:
+        test("lynch", "growth", need, (), why="a loss at the start or end" if six else "needs six years of data")
+    need, profit = "Price/earnings no higher than the growth rate", one("net_profit_to_parent")
+    if cap and profit and profit["value"] > 0 and growth:
+        value = cap["value"] / profit["value"]
+        test("lynch", "peg", need, (cap, profit, growth), value,
+             "%s, growth %s" % (times(value), _percent(growth["value"])), value <= growth["value"] * 100)
+    else:
+        test("lynch", "peg", need, (), why=no_price if not cap else "no profit, or no growth rate")
+    ratio_test("lynch", "debt", "Total debt no more than a third of equity", one("totalDebt"), equity, lambda v: v <= 1 / 3, _percent,
+               "equity is negative" if equity and equity["value"] <= 0 else "data missing")
+    stock, sold = series("inventory", 2), series("revenue", 2)
+    need = "Inventory grew no faster than sales in the last year"
+    if stock and sold and stock[0]["value"] > 0 and sold[0]["value"] > 0:
+        a, b = (pair[1]["value"] / pair[0]["value"] - 1 for pair in (stock, sold))
+        test("lynch", "inventory", need, stock + sold, a - b, "inventory %s, sales %s" % (_percent(a), _percent(b)), a <= b)
+    else:
+        test("lynch", "inventory", need, (), why="no inventory reported")
+
+    tables = []
+    for name, title, _ in LENSES:
+        results = [facts[r["cells"][1]] for r in rows[name]]
+        tested = [f for f in results if f["value"] is not None]
+        met = sum(f["value"] for f in tested)
+        _calculated(book, name + ".met", title + ", tests met", period_name(now), met, "%d of %d" % (met, len(tested)), tested or [rules[name]], "result")
+        rows[name].append({"label": "Tests met, of those tested", "cells": [name + ".met", None]})
+        tables.append({"id": name, "title": title, "heads": ["Found", "Result"], "rows": rows[name], "blank": True})
+    record = [k for k in ("revenue", "net_profit_to_parent", "freeCashFlow", "roe", "roic", "totalDebt") if k in book.meta.get(SUMMARY, {})]
+    tables.append(_yearly_table(book, "record", "The record", "record", SUMMARY, record, run[-RECORD_YEARS:])[0])
+
+    for _, _, text in LENSES:
+        notes.append(text)
+    notes.append("Not tested means the data or the price was missing, or the test does not fit. It is not a fail. The tests ignore industry, so a good business can miss many.")
+    if price is None:
+        notes.append("No share price was entered, so the price tests were not run.")
+    else:
+        notes.append("The share price was typed by the user and was not checked. It must match the newest share count: check for a recent stock split, and use the price of one ordinary share, not of a depositary receipt.")
+    notes.append("Covers full years up to %s. Newer quarters are used only for the share count." % period_name(now))
+    finish_notes(book, notes)
+    return {
+        "skill": "investor-lens",
+        "title": "investor checklists",
+        "company": profile,
+        "currency": book.currency,
+        "period": period_name(now),
+        "periodEnd": now.get("periodEnd"),
+        "prior": "checklists based on Graham, Buffett and Lynch",
+        "warning": LENS_WARNING,
+        "documents": book.documents,
+        "facts": facts,
+        "tables": tables,
+        "notes": notes,
+        "requiredSections": ["In short"] + [title for _, title, _ in LENSES] + ["What to watch"],
     }

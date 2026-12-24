@@ -11,7 +11,7 @@ or uses one with no source, the report is refused.
 > the original filings. **You use this software at your own risk. Vitati360 and the contributors
 > are not liable for any loss that comes from using it.** Read the full [disclaimer](DISCLAIMER.md).
 
-This is an early version, with five skills so far.
+This is an early version, with six skills.
 
 ## Skills
 
@@ -21,9 +21,11 @@ This is an early version, with five skills so far.
 | `company-snapshot` | The last five full years: growth, profitability, cash, debt, and where the money comes from |
 | `segment-kpi-trends` | Which segments, products and regions drove growth and profit over five full years, and how the KPIs moved |
 | `valuation-check` | What a share price **you enter** means: P/E, EV multiples, cash flow yield, and the growth that price assumes. No price target |
+| `investor-lens` | Which tests a company meets on checklists based on published ideas of Benjamin Graham, Warren Buffett and Peter Lynch |
 | `peer-comparison` | A company against peers you name: growth, margins, returns, cash and debt, with medians and ranks |
 
-Planned: investor-style checklists.
+The investor checklists are our own reading of published ideas. The people named have not reviewed
+or endorsed them.
 
 ## Install in Claude Code
 
@@ -49,6 +51,8 @@ Or set `VITATI360_API_KEY`. The key is sent only to the Vitati360 API. Then ask:
 > What is driving growth at Otis?
 >
 > What growth does a price of $500 assume for Cummins?
+>
+> Run the investor checklists on Cummins.
 >
 > Compare Cummins with Dover, Parker-Hannifin and Illinois Tool Works.
 

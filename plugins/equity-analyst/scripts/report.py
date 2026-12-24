@@ -16,6 +16,8 @@ PRICE = re.compile(r"\b(?:share|stock) price\b", re.I)
 # Never in any report: this project gives no advice.
 ADVICE = re.compile(r"\b(under-?valued|over-?valued|mispriced|price targets?|target prices?|upside|(?:strong|clear) (?:buy|sell)|(?:should|must|recommend\w*) (?:to )?(?:buy|sell|hold)\w*|(?:buy|sell|hold) (?:rating|recommendation|the (?:shares|stock)))\b", re.I)
 WORTH = re.compile(r"\b(cheap\w*|expensive\w*|bargain|fair(?:ly)? valued?|intrinsic value|margin of safety)\b", re.I)
+# Never put words or wishes in the mouth of a real person.
+ENDORSED = re.compile(r"\b(?:Graham|Buffett|Lynch)(?: \w+)? (?:would|likes?|loves?|buys?|bought|owns?|approves?|recommends?)\b")
 PAID = re.compile(r"\b(paid|spent|returned|bought back|repurchased|of|by|to|was|were|totall?ed)\s*$", re.I)
 UP = re.compile(r"\b(added|rose|grew|increased|climbed|gained|expanded|up)(?:\s+(?:by|to))?\s*$", re.I)
 DOWN = re.compile(r"\b(fell|declined|decreased|dropped|shrank|contracted|narrowed|slipped|down)(?:\s+by)?\s*$", re.I)
@@ -58,6 +60,7 @@ def check(draft, book):
         if left:
             problems.append(where + 'typed number "%s". Use a fact id.' % left.group(0))
         rules = [(NUMBER_WORDS, "states an amount in words. Use a fact id."), (NO_DATA, "is something this data does not cover."),
+                 (ENDORSED, "speaks for a real person. Say which test the company met."),
                  (ADVICE, "reads as investment advice. This tool gives none.")]
         # Only the valuation check knows a price, and it must not judge it.
         rules.append((WORTH, "judges the price. Say what the price assumes instead.") if "price" in facts else (PRICE, "is something this data does not cover."))
@@ -90,7 +93,7 @@ h3{font-size:14px;margin:24px 0 6px}.meta,.notes,footer{color:var(--soft);font-s
 a{color:var(--link)}sup{font-size:11px;line-height:0}sup a{text-decoration:none}.wrap{overflow-x:auto}
 table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
 th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
-th:first-child,td:first-child{text-align:left;white-space:normal}th{color:var(--soft);font-weight:600}
+.text td{white-space:normal}.text td:last-child{min-width:84px}.text sup{white-space:nowrap}th:first-child,td:first-child{text-align:left;white-space:normal}th{color:var(--soft);font-weight:600}
 .warn{border:1px solid var(--line);border-left:4px solid var(--ink);padding:10px 14px;margin:18px 0 0;font:14px/1.5 system-ui,sans-serif}
 footer{margin-top:40px;border-top:1px solid var(--line);padding-top:12px}
 @media print{:root{--ink:#000;--soft:#444;--line:#bbb;--link:#000;--bg:#fff}main{padding:0;max-width:none}h2,h3{break-after:avoid}tr{break-inside:avoid}}
@@ -161,10 +164,10 @@ def _table(table, book, sources):
         for column, fact_id in enumerate(row["cells"]):
             fact = book["facts"].get(fact_id) if fact_id else None
             # The change column repeats the sources of the two cells beside it.
-            refs = sources.refs(fact) if fact and (fact["kind"] != "change" or table.get("showSources")) and fact["kind"] not in ("gap", "rank") else ""
-            cells.append("<td>%s%s</td>" % (html.escape(fact["display"]) if fact else "n/a", refs))
+            refs = sources.refs(fact) if fact and (fact["kind"] != "change" or table.get("showSources")) and fact["kind"] not in ("gap", "rank", "result") else ""
+            cells.append("<td>%s%s</td>" % (html.escape(fact["display"]) if fact else "" if table.get("blank") else "n/a", refs))
         rows.append("<tr><td>%s</td>%s</tr>" % (html.escape(row["label"]), "".join(cells)))
-    return "<h3>%s</h3><div class=wrap><table>%s</table></div>" % (html.escape(table["title"]), "".join(rows))
+    return "<h3>%s</h3><div class=wrap><table%s>%s</table></div>" % (html.escape(table["title"]), " class=text" if table.get("blank") else "", "".join(rows))
 
 
 def render(draft, book):

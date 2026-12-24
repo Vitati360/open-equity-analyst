@@ -443,5 +443,83 @@ class Valuation(unittest.TestCase):
             self.assertTrue(report.check(GOOD + "\n" + words, build()), words)
 
 
+def lens(price=None, currency="USD", sector="Industrials", count=10, last=None, balance=True):
+    money = {"unitClass": "MONETARY", "unit": None}
+    share = {"unitClass": "DIMENSIONLESS", "unit": None}
+    metrics = [{"section": "summaryFinancials", "metrics": [{"key": k, "label": k, **money} for k in (
+        "revenue", "net_profit_to_parent", "freeCashFlow", "dividendsPaidCf", "equity", "totalDebt", "netDebt", "inventory")]
+        + [{"key": k, "label": k, **share} for k in ("roe", "roic")]
+        + [{"key": "epsDiluted", "label": "EPS", "unitClass": "MONETARY_PER_SHARE", "unit": "unscaled"},
+           {"key": "sharesDiluted", "label": "Shares", "unitClass": "SHARES", "unit": None}]},
+        {"section": "balanceSheet", "metrics": [{"key": k, "label": k, **money} for k in ("totalCurrentAssets", "totalCurrentLiabilities")]}]
+    reports = []
+    for n in range(count):  # n years ago; profit grows 15% a year
+        profit = 100e6 / 1.15 ** n
+        reports.append({"fiscalYear": 2025 - n, "fiscalPeriod": "FY", "periodEnd": "%d-12-31" % (2025 - n), "sources": {"main": 0, "other": {}},
+                        "summaryFinancials": {"revenue": profit * 10, "net_profit_to_parent": profit, "freeCashFlow": profit, "dividendsPaidCf": -1e6,
+                                              "equity": 500e6, "totalDebt": 100e6, "netDebt": 50e6, "inventory": 10e6, "roe": 0.2, "roic": 0.15,
+                                              "epsDiluted": profit / 10e6, "sharesDiluted": 10e6},
+                        "balanceSheet": {"totalCurrentAssets": 300e6, "totalCurrentLiabilities": 100e6} if balance else {}})
+    for (years_ago, key), value in (last or {}).items():
+        reports[years_ago]["summaryFinancials"][key] = value
+    return facts.build_lens({**PROFILE, "sector": sector}, metrics, {
+        "displayCurrency": "USD", "documents": FINANCIALS["documents"], "annualReports": reports, "quarterlyReports": []}, price, currency, "2026-12-24")
+
+
+class Lens(unittest.TestCase):
+    def result(self, book, name):
+        return book["facts"][name + ".result"]["display"]
+
+    def test_strong_company_meets_everything(self):
+        book = lens(price=60.0)  # worth 600m: about 7x average earnings, 1.2x book, 6x profit
+        self.assertEqual([book["facts"][n + ".met"]["display"] for n in ("graham", "buffett", "lynch")], ["7 of 7", "5 of 5", "4 of 4"])
+
+    def test_without_a_price_those_tests_are_not_run(self):
+        book = lens()
+        self.assertEqual(self.result(book, "graham.pe"), "Not tested: no price entered")
+        self.assertEqual(book["facts"]["graham.met"]["display"], "5 of 5")
+
+    def test_high_price_misses_only_price_tests(self):
+        book = lens(price=600.0)
+        self.assertEqual([self.result(book, n) for n in ("graham.pe", "graham.pb", "lynch.peg", "graham.currentRatio")], ["Not met"] * 3 + ["Met"])
+
+    def test_loss_year(self):
+        book = lens(last={(3, "net_profit_to_parent"): -5e6})
+        self.assertEqual(book["facts"]["graham.profitYears"]["display"], "9 of 10 years")
+        self.assertEqual((self.result(book, "graham.profitYears"), self.result(book, "buffett.steady")), ("Not met", "Not met"))
+
+    def test_missing_data_is_never_a_fail(self):
+        book = lens(count=4, balance=False)
+        for name in ("graham.currentRatio", "graham.profitYears", "graham.epsGrowth", "buffett.roe", "lynch.growth"):
+            self.assertTrue(self.result(book, name).startswith("Not tested"), name)
+        book = lens(last={(2, "dividendsPaidCf"): None})
+        self.assertTrue(self.result(book, "graham.dividendYears").startswith("Not tested"))
+
+    def test_no_per_share_growth_across_a_split(self):
+        book = lens(last={(n, "sharesDiluted"): 40e6 for n in range(3)})
+        self.assertIn("split or merger", self.result(book, "graham.epsGrowth"))
+
+    def test_shrinking_profit_misses_the_growth_tests(self):
+        book = lens(price=60.0, last={(0, "net_profit_to_parent"): 10e6})
+        self.assertEqual((self.result(book, "lynch.growth"), self.result(book, "lynch.peg")), ("Not met", "Not met"))
+
+    def test_negative_equity_is_not_scored(self):
+        book = lens(price=60.0, last={(0, "equity"): -1e6})
+        self.assertEqual((self.result(book, "graham.pb"), self.result(book, "lynch.debt")), ("Not tested: equity is negative",) * 2)
+
+    def test_utilities_and_banks(self):
+        self.assertIn("utilities", self.result(lens(sector="Utilities"), "graham.currentRatio"))
+        with self.assertRaises(ValueError):
+            lens(sector="Banking")
+
+    def test_nobody_real_is_quoted(self):
+        book = lens()
+        draft = "\n".join("## " + s for s in book["requiredSections"]) + "\nIt met {{graham.met}} tests."
+        self.assertEqual(report.check(draft, book), [])
+        self.assertIn("not reviewed or endorsed", report.render(draft, book).split("<h2>")[0])
+        for words in ("Buffett would like it.", "Warren Buffett loves such firms.", "Lynch buys these."):
+            self.assertTrue(report.check(draft + "\n" + words, book), words)
+
+
 if __name__ == "__main__":
     unittest.main()

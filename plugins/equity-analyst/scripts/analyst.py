@@ -7,6 +7,7 @@
   analyst.py trends TICKER               segments and KPIs over five full years
   analyst.py peers TICKER PEER PEER...   compare with companies you name; add :COUNTRY if not --country
   analyst.py value TICKER PRICE          what a share price you enter assumes
+  analyst.py lens TICKER [--price PRICE] checklists based on Graham, Buffett and Lynch
   analyst.py report FACTS DRAFT          check the draft and write the HTML report
 """
 import argparse
@@ -73,13 +74,13 @@ def cmd_peers(args):
         show(facts.build_peers(list(pool.map(fetch, wanted))), args.command)
 
 
-def cmd_value(args):
-    if not args.currency and args.country.lower() != "us":
+def cmd_priced(args):
+    if args.price is not None and not args.currency and args.country.lower() != "us":
         raise ValueError("Add --currency with the currency of the price, such as --currency EUR.")
     path, profile = find_company(args.ticker, args.country)
-    financials = api.get(path + "/financials", period="all", fromYear=date.today().year - facts.SNAPSHOT_YEARS - 1,
-                         include="sources", sections=facts.SUMMARY)
-    show(facts.build_valuation(profile, api.get(path + "/metrics"), financials, args.price, args.currency or "USD",
+    financials = api.get(path + "/financials", period="all", fromYear=date.today().year - args.years,
+                         include="sources", sections=args.sections)
+    show(args.build(profile, api.get(path + "/metrics"), financials, args.price, args.currency or "USD",
                                date.today().isoformat()), args.command)
 
 
@@ -141,7 +142,13 @@ def main():
     value.add_argument("price", type=float)
     value.add_argument("--currency", help="currency of the price; USD for US companies")
     value.add_argument("--country", default="us")
-    value.set_defaults(run=cmd_value)
+    value.set_defaults(run=cmd_priced, build=facts.build_valuation, years=facts.SNAPSHOT_YEARS + 1, sections=facts.SUMMARY)
+    lens = commands.add_parser("lens")
+    lens.add_argument("ticker")
+    lens.add_argument("--price", type=float, help="a share price, for the tests that need one")
+    lens.add_argument("--currency", help="currency of the price; USD for US companies")
+    lens.add_argument("--country", default="us")
+    lens.set_defaults(run=cmd_priced, build=facts.build_lens, years=facts.LENS_YEARS + 1, sections=facts.SUMMARY + "," + facts.BALANCE)
     publish = commands.add_parser("report")
     publish.add_argument("facts")
     publish.add_argument("draft")

@@ -20,8 +20,9 @@ In this document, "we" means Vitati360 and everyone who contributes to this proj
 - **No liability.** To the fullest extent permitted by law, we are not liable for any loss or
   damage that comes from using this software, its reports or its data, or from being unable to
   use them. This includes investment losses and lost profits.
-- **No affiliation.** The companies in the reports, and the US Securities and Exchange
-  Commission, have not reviewed or endorsed this project.
+- **No affiliation.** The companies in the reports, the US Securities and Exchange Commission,
+  and the investors and authors whose published ideas we use have not reviewed or endorsed this
+  project. Their names only say where an idea comes from.
 
 If you share a report, keep its disclaimer with it. If you do not agree with this disclaimer,
 do not use this software.
