@@ -1,0 +1,4 @@
+equity-analyst-reports/
+__pycache__/
+.DS_Store
+.env
