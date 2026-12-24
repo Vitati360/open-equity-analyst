@@ -23,7 +23,7 @@ The reader wants to know which parts of the company make it grow and make it mon
 2. Read the notes first, then every table. Find the part that added most to growth, the part
    that held it back, and whether profit comes from the same place as growth.
 
-3. Write the draft to the path it printed, using this shape. Keep each section to two to four
+3. Create the draft with the Write tool, at the path it printed, using this shape. Keep each section to two to four
    sentences. Leave out a section whose table was not printed.
 
    ```markdown

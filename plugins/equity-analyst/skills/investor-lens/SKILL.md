@@ -28,7 +28,7 @@ type one. The checklists are our reading of published ideas. Never speak for the
 
 3. Read the results and the record. Find what the missed tests have in common.
 
-4. Write the draft to the path it printed, using this shape. Keep each section to two to four
+4. Create the draft with the Write tool, at the path it printed, using this shape. Keep each section to two to four
    sentences.
 
    ```markdown
@@ -77,4 +77,5 @@ type one. The checklists are our reading of published ideas. Never speak for the
 - Don't add the three counts into one score or rank the company with them.
 - Write "the test based on Graham's book", not "Graham would" or "Buffett likes". The checker
   refuses the second kind.
+- Don't explain a result from memory, in the report or in chat. Only this data can be checked.
 - No buy, sell or hold recommendation.

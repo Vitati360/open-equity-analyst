@@ -56,6 +56,16 @@ def load_key():
     return key
 
 
+def _refused():
+    if os.environ.get(KEY_ENV, "").strip():
+        text = "The API key in %s was not accepted. It is used before any saved key, so correct or unset it, then start Claude again." % KEY_ENV
+    else:
+        text = "The saved API key was not accepted. Run `python3 analyst.py login` again."
+    if "VITATI360_API_BASE" in os.environ:
+        text += " Requests go to VITATI360_API_BASE (%s), so the key must belong to that address." % _base()
+    return text
+
+
 def get(path, **params):
     base = _base()
     query = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None}, safe=",")
@@ -77,7 +87,7 @@ def get(path, **params):
     except urllib.error.HTTPError as error:
         raise ApiError(
             {
-                401: "The API key was not accepted. Run `python3 analyst.py login` again.",
+                401: _refused(),
                 403: "Your plan does not include this company or data.",
                 404: "Company not found.",
                 429: "Request limit reached for this API key. Try again later.",

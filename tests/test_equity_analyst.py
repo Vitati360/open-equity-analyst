@@ -556,6 +556,17 @@ class Key(unittest.TestCase):
             with self.assertRaisesRegex(api.ApiError, "https"):
                 api.get("/start")
 
+    def test_refused_key_message_names_where_the_key_came_from(self):
+        with mock.patch.dict(os.environ, {"VITATI360_API_KEY": "dummy", "VITATI360_API_BASE": "http://127.0.0.1:1"}):
+            text = api._refused()
+            self.assertIn("unset", text)
+            self.assertIn("http://127.0.0.1:1", text)
+            self.assertNotIn("dummy", text)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("VITATI360_API_KEY", None)
+            os.environ.pop("VITATI360_API_BASE", None)
+            self.assertIn("login", api._refused())
+
     def test_ticker_cannot_change_the_address(self):
         self.assertEqual(api.company_path("../a?b", "us"), "/company/us/..%2Fa%3Fb")
 

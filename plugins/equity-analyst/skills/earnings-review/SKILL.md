@@ -21,7 +21,7 @@ You write the words. Code writes the numbers. The report is refused if you type 
 
 2. Read every table it prints. Decide the two or three things that matter most this quarter.
 
-3. Write the draft to the path it printed, using this shape:
+3. Create the draft with the Write tool, at the path it printed, using this shape:
 
    ```markdown
    ## Summary
@@ -70,4 +70,5 @@ You write the words. Code writes the numbers. The report is refused if you type 
 - Compare profit with cash. If profit rose and cash fell, say so in the summary.
 - Every point under "What to watch" needs a "Wrong if" that a later filing could prove.
 - Mention missing figures the notes list, if they matter to the conclusion.
+- Don't explain a result from memory, in the report or in chat. Only this data can be checked.
 - No buy, sell or hold recommendation.

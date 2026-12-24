@@ -22,7 +22,7 @@ The reader is new to this company: help them see quickly whether it is a healthy
 
 2. Read every table it prints. Decide the main strength and the main weakness.
 
-3. Write the draft to the path it printed, using this shape. Keep each section to two to four
+3. Create the draft with the Write tool, at the path it printed, using this shape. Keep each section to two to four
    sentences.
 
    ```markdown

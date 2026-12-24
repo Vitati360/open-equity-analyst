@@ -28,7 +28,7 @@ You write the words. Code writes the numbers. The report is refused if you type 
 3. Read the notes first: they name peers that were left out, belong to another industry or have
    a different year end. Then find where the company differs most from its peers.
 
-4. Write the draft to the path it printed, using this shape. Keep each section to two to four
+4. Create the draft with the Write tool, at the path it printed, using this shape. Keep each section to two to four
    sentences.
 
    ```markdown

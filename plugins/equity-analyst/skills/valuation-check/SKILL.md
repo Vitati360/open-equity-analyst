@@ -29,7 +29,7 @@ This answers "what would have to be true at this price?" It never answers "is it
 3. Read the notes. If the result looks far off, such as a P/E many times what you would expect,
    ask the user to check the price and any recent stock split before you write.
 
-4. Write the draft to the path it printed, using this shape. Keep each section to two to four
+4. Create the draft with the Write tool, at the path it printed, using this shape. Keep each section to two to four
    sentences.
 
    ```markdown
