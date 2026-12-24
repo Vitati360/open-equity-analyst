@@ -1,5 +1,6 @@
 """Reads company data from the Vitati360 API. Standard library only."""
 import gzip
+import http.client
 import json
 import os
 import urllib.error
@@ -14,6 +15,24 @@ KEY_FILE = Path.home() / ".config" / "vitati360" / "api-key"
 
 class ApiError(Exception):
     """A message the user can act on."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect would carry the API key to another address, so none is followed."""
+
+    def redirect_request(self, *_args):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _base():
+    base = os.environ.get("VITATI360_API_BASE", DEFAULT_BASE).rstrip("/")
+    parts = urllib.parse.urlsplit(base)
+    if parts.scheme != "https" and parts.hostname not in ("localhost", "127.0.0.1"):
+        raise ApiError("VITATI360_API_BASE must start with https://, so your API key is not sent in the open.")
+    return base
 
 
 def save_key(key):
@@ -38,7 +57,7 @@ def load_key():
 
 
 def get(path, **params):
-    base = os.environ.get("VITATI360_API_BASE", DEFAULT_BASE).rstrip("/")
+    base = _base()
     query = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None}, safe=",")
     request = urllib.request.Request(
         base + path + ("?" + query if query else ""),
@@ -50,7 +69,7 @@ def get(path, **params):
         },
     )
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
+        with _OPENER.open(request, timeout=60) as response:
             body = response.read()
             if response.headers.get("Content-Encoding") == "gzip":
                 body = gzip.decompress(body)
@@ -66,6 +85,8 @@ def get(path, **params):
         ) from None
     except urllib.error.URLError as error:
         raise ApiError("Could not reach the API: %s" % error.reason) from None
+    except (http.client.HTTPException, EOFError, json.JSONDecodeError):
+        raise ApiError("The API sent an incomplete answer. Try again.") from None
 
 
 def company_path(ticker, country):

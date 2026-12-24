@@ -3,7 +3,7 @@
 Equity research skills for AI assistants, where **the AI writes the words and code writes the numbers**.
 
 Ask how a company's quarter went and get a report you can share. Every figure comes from
-the company's filings and is numbered back to its source. If the AI types a number itself,
+the company's filings, or is worked out from them, and is numbered back to its source. If the AI types a number itself,
 or uses one with no source, the report is refused.
 
 > **⚠️ NOT INVESTMENT ADVICE. For information and education only.**
@@ -36,9 +36,11 @@ You need Python 3.9 or newer and a [Vitati360](https://vitati360.com) API key.
 /plugin install equity-analyst@open-equity-analyst
 ```
 
-Save your key once, in your own terminal, from a copy of this repository:
+Save your key once, in your own terminal:
 
 ```bash
+git clone https://github.com/Vitati360/open-equity-analyst
+cd open-equity-analyst
 python3 plugins/equity-analyst/scripts/analyst.py login
 ```
 
@@ -62,11 +64,13 @@ Reports are saved in `equity-analyst-reports/` in your current folder.
 
 1. A script fetches the data and gives each value an id, such as `revenue.now`.
 2. The AI writes: `Revenue rose {{revenue.change}} to {{revenue.now}}.`
-3. The checker refuses typed numbers, unknown ids, wording that contradicts the number, and
-   claims the data can't support.
+3. The checker refuses typed numbers, unknown ids, "rose" beside a fall, common advice wording,
+   and topics the data doesn't cover.
 4. Code fills in the numbers, numbers the sources and writes one HTML file.
 
-The checks cover the report file. They can't control what an assistant says in chat.
+The checks have limits. They can't tell when the AI picks the wrong figure, or draws a wrong
+conclusion from a right one, and they don't cover what an assistant says in chat. So read the
+report against its sources.
 
 ## What it doesn't do
 

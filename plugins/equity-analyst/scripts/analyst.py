@@ -81,7 +81,7 @@ def cmd_priced(args):
     financials = api.get(path + "/financials", period="all", fromYear=date.today().year - args.years,
                          include="sources", sections=args.sections)
     show(args.build(profile, api.get(path + "/metrics"), financials, args.price, args.currency or "USD",
-                               date.today().isoformat()), args.command)
+                    date.today().isoformat()), args.command)
 
 
 def show(book, kind):
@@ -158,6 +158,9 @@ def main():
         return args.run(args) or 0
     except (api.ApiError, ValueError, OSError) as error:
         print("Error: %s" % error, file=sys.stderr)
+        return 2
+    except (KeyError, TypeError, AttributeError) as error:
+        print("Error: the data has a form this version cannot read (%s: %s). Check for an update." % (type(error).__name__, error), file=sys.stderr)
         return 2
 
 

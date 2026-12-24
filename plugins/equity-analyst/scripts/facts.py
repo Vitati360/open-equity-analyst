@@ -47,17 +47,25 @@ SYMBOLS = {"USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "INR": "₹"}
 
 def _scaled(value):
     size = abs(value)
-    for limit, suffix in ((1e12, "tn"), (1e9, "bn"), (1e6, "m")):
-        if size >= limit:
-            return "{:,.{d}f}{s}".format(size / limit, d=1 if suffix == "m" else 2, s=suffix)
+    # The last number is where the smaller unit would round up to 1,000: 999,999,999 reads as 1.00bn, not 1,000.0m.
+    for limit, suffix, start in ((1e12, "tn", 999.995e9), (1e9, "bn", 999.95e6), (1e6, "m", 999999.5)):
+        digits = 1 if suffix == "m" else 2
+        if size >= start:
+            return "{:,.{d}f}{s}".format(size / limit, d=digits, s=suffix)
     return "{:,.0f}".format(size)
 
 
 def display(value, unit_class, unit, currency, label=""):
+    text = _display(value, unit_class, unit, currency, label)
+    # A tiny negative rounds to zero, and "-0.0%" reads like a mistake.
+    return text[1:] if text.startswith("-") and not re.search("[1-9]", text) else text
+
+
+def _display(value, unit_class, unit, currency, label):
     sign = "-" if value < 0 else ""
     if unit_class == "MONETARY_PER_SHARE" and "cents" in label.lower():
         return "%s%.2f cents" % (sign, abs(value))
-    money = SYMBOLS.get(currency, (currency or "") + " ")
+    money = SYMBOLS.get(currency, currency + " " if currency else "")
     if unit_class in ("MONETARY", "MONETARY_PER_SHARE") and (unit_class == "MONETARY" or abs(value) >= 1e6):
         return sign + money + _scaled(value)
     if unit_class == "MONETARY_PER_SHARE" and abs(value) < 1e6:
@@ -79,7 +87,13 @@ def period_name(report):
 
 
 def _is_number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) < float("inf")
+
+
+def _shares_jumped(first, last):
+    """A split or merger between two periods makes per-share figures impossible to compare."""
+    a, b = (r.get(SUMMARY, {}).get("sharesDiluted") for r in (first, last))
+    return _is_number(a) and _is_number(b) and a > 0 and not 0.7 < b / a < 1.4
 
 
 class FactBook:
@@ -88,6 +102,7 @@ class FactBook:
         self.documents = financials.get("documents") or []
         self.facts = {}
         self.unsourced = set()
+        self.split = set()
         self.meta = {}
         for section in metric_sections:
             rows = self.meta.setdefault(section["section"], {})
@@ -179,7 +194,9 @@ class FactBook:
         prior = self.reported(prefix + ".prior", prior_report, section, key)
         if prior:
             cells[1] = prefix + ".prior"
-            if self.change(prefix + ".change", now, prior, self.meta[section][key]):
+            if self.meta[section][key].get("unitClass") == "MONETARY_PER_SHARE" and section == SUMMARY and _shares_jumped(prior_report, now_report):
+                self.split.add(now["label"])
+            elif self.change(prefix + ".change", now, prior, self.meta[section][key]):
                 cells[2] = prefix + ".change"
         return {"label": now["label"], "cells": cells}
 
@@ -247,6 +264,8 @@ def kpi_table(book, now, prior, heads):
 
 
 def finish_notes(book, notes):
+    if book.split:
+        notes.append("The number of shares jumped, as after a split or a merger, so no change is shown for: %s. The figures may not be comparable." % ", ".join(sorted(book.split)))
     if book.unsourced:
         notes.append("Left out because no source filing is recorded: " + ", ".join(sorted(book.unsourced)) + ".")
     if not any("document" in s for f in book.facts.values() for s in f["sources"]):
@@ -330,7 +349,9 @@ def build_snapshot(profile, metric_sections, financials):
                 missing.append(meta["label"] if meta else key)
                 continue
             change = None
-            if cells[0] and cells[-1] and book.yearly(key + ".change", book.facts[cells[0]], book.facts[cells[-1]], len(run) - 1, meta):
+            if meta.get("unitClass") == "MONETARY_PER_SHARE" and any(_shares_jumped(a, b) for a, b in zip(run, run[1:])):
+                book.split.add(meta["label"])
+            elif cells[0] and cells[-1] and book.yearly(key + ".change", book.facts[cells[0]], book.facts[cells[-1]], len(run) - 1, meta):
                 change = key + ".change"
             rows.append({"label": meta["label"], "cells": cells + [change]})
         tables.append({"id": table_id, "title": title, "heads": [period_name(r) for r in run] + ["Change"], "rows": rows})

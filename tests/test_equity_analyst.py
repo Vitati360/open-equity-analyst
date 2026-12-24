@@ -1,10 +1,15 @@
 """Run: python3 -m unittest discover tests"""
 import copy
+import http.server
+import os
 import sys
+import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "plugins/equity-analyst/scripts"))
+import api  # noqa: E402
 import facts  # noqa: E402
 import report  # noqa: E402
 
@@ -519,6 +524,71 @@ class Lens(unittest.TestCase):
         self.assertIn("not reviewed or endorsed", report.render(draft, book).split("<h2>")[0])
         for words in ("Buffett would like it.", "Warren Buffett loves such firms.", "Lynch buys these."):
             self.assertTrue(report.check(draft + "\n" + words, book), words)
+
+
+class Key(unittest.TestCase):
+    """The API key goes to the Vitati360 API and nowhere else."""
+
+    def test_redirect_does_not_carry_the_key_away(self):
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                seen.append(self.path)
+                self.send_response(302)
+                self.send_header("Location", "http://localhost:%d/elsewhere" % self.server.server_port)
+                self.end_headers()
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with mock.patch.dict(os.environ, {"VITATI360_API_KEY": "dummy", "VITATI360_API_BASE": "http://127.0.0.1:%d" % server.server_port}):
+            with self.assertRaises(api.ApiError):
+                api.get("/start")
+        self.assertEqual(seen, ["/start"])
+
+    def test_key_is_not_sent_unencrypted(self):
+        with mock.patch.dict(os.environ, {"VITATI360_API_KEY": "dummy", "VITATI360_API_BASE": "http://example.com"}):
+            with self.assertRaisesRegex(api.ApiError, "https"):
+                api.get("/start")
+
+    def test_ticker_cannot_change_the_address(self):
+        self.assertEqual(api.company_path("../a?b", "us"), "/company/us/..%2Fa%3Fb")
+
+
+class Review(unittest.TestCase):
+    def test_rounding_at_the_edges(self):
+        show = lambda v, c="MONETARY": facts.display(v, c, None, "USD")
+        self.assertEqual([show(v) for v in (999_999_999, 999_900_000, 999_960, 999_999.7, 1e12 - 1)],
+                         ["$1.00bn", "$999.9m", "$999,960", "$1.0m", "$1.00tn"])
+        self.assertEqual((show(-0.0001, "DIMENSIONLESS"), show(-0.004, "MONETARY_PER_SHARE")), ("0.0%", "$0.00"))
+
+    def test_no_per_share_change_across_a_split(self):
+        split = copy.deepcopy(FINANCIALS)
+        split["quarterlyReports"][1]["sources"] = {"main": 1, "other": {}}
+        self.assertIn("epsDiluted.change", build(split)["facts"])
+        for r, shares in zip(split["quarterlyReports"], (40e6, 10e6)):
+            r["summaryFinancials"]["sharesDiluted"] = shares
+        book = build(split)
+        self.assertNotIn("epsDiluted.change", book["facts"])
+        self.assertTrue(any("split or a merger" in n for n in book["notes"]))
+
+    def test_verb_at_the_end_of_the_line_above(self):
+        self.assertTrue(any("opposite" in p for p in report.check(GOOD + "\nThe margin rose\n{{ebitdaMargin.change}}.", build())))
+
+    def test_names_with_digits(self):
+        book = build()
+        book["company"] = {**book["company"], "name": "3M Company"}
+        self.assertEqual(report.check(GOOD + "\n3M sold more after COVID-19.", book), [])
+        self.assertTrue(report.check(GOOD + "\nIt sold 3M units and 4M more.", book))
+
+    def test_more_advice_wording(self):
+        for words in ("We rate it a buy.", "A buying opportunity.", "Investors should accumulate.", "Profit rose twofold."):
+            self.assertTrue(report.check(GOOD + "\n" + words, build()), words)
 
 
 if __name__ == "__main__":

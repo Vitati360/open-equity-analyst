@@ -10,17 +10,33 @@ PLACEHOLDER = re.compile(r"\{\{\s*([^{}]*?)\s*\}\}")
 TABLE = re.compile(r"^\[\[([a-z0-9-]+)\]\]$")
 # Digits allowed in prose: periods, years and form names.
 ALLOWED = re.compile(r"\b(?:Q[1-4]\s+(?:FY\s?)?20\d\d|Q[1-4]|FY\s?20\d\d|20\d\d|10-[KQ]|8-K|20-F|6-K)\b")
-NUMBER_WORDS = re.compile(r"\b(doubled|tripled|quadrupled|halved|(?:hundred|thousand|million|billion|trillion)s?|per ?cent|percentage points?)\b", re.I)
+NUMBER_WORDS = re.compile(r"\b(twofold|threefold|fourfold|fivefold|tenfold|doubled|tripled|quadrupled|halved|(?:hundred|thousand|million|billion|trillion)s?|per ?cent|percentage points?)\b", re.I)
 NO_DATA = re.compile(r"\b(consensus|analysts? expect\w*|(?:beat|miss\w*|above|below|topp\w*) (?:the )?(?:estimates|expectations|forecasts)|management (?:said|expects|noted|attributed))\b", re.I)
 PRICE = re.compile(r"\b(?:share|stock) price\b", re.I)
 # Never in any report: this project gives no advice.
-ADVICE = re.compile(r"\b(under-?valued|over-?valued|mispriced|price targets?|target prices?|upside|(?:strong|clear) (?:buy|sell)|(?:should|must|recommend\w*) (?:to )?(?:buy|sell|hold)\w*|(?:buy|sell|hold) (?:rating|recommendation|the (?:shares|stock)))\b", re.I)
+ADVICE = re.compile(r"\b(under-?valued|over-?valued|mispriced|price targets?|target prices?|upside|(?:strong|clear) (?:buy|sell)|(?:rate|rated|call) it a (?:buy|sell|hold)|(?:buying|selling) opportunity|(?:investors?|you|we) (?:should|could|may want to) (?:accumulate|avoid|own|invest)|(?:should|must|recommend\w*) (?:to )?(?:buy|sell|hold)\w*|(?:buy|sell|hold) (?:rating|recommendation|the (?:shares|stock)))\b", re.I)
 WORTH = re.compile(r"\b(cheap\w*|expensive\w*|bargain|fair(?:ly)? valued?|intrinsic value|margin of safety)\b", re.I)
 # Never put words or wishes in the mouth of a real person.
 ENDORSED = re.compile(r"\b(?:Graham|Buffett|Lynch)(?: \w+)? (?:would|likes?|loves?|buys?|bought|owns?|approves?|recommends?)\b")
 PAID = re.compile(r"\b(paid|spent|returned|bought back|repurchased|of|by|to|was|were|totall?ed)\s*$", re.I)
 UP = re.compile(r"\b(added|rose|grew|increased|climbed|gained|expanded|up)(?:\s+(?:by|to))?\s*$", re.I)
 DOWN = re.compile(r"\b(fell|declined|decreased|dropped|shrank|contracted|narrowed|slipped|down)(?:\s+by)?\s*$", re.I)
+
+
+def _without(text, names):
+    for name in names:
+        text = re.sub(r"(?<!\w)%s(?!\w)" % re.escape(name), " ", text)
+    return text
+
+
+def _names(book):
+    """Names with digits in them, such as "3M" or "A220-300", which may be written as words."""
+    names = {book["company"]["name"]}
+    for table in book["tables"]:
+        if table["id"].startswith(("segments", "kpis", "growth")):
+            names.update(row["label"].split(" (")[0] for row in table["rows"])
+    names.update([word for name in names for word in name.split() if re.match(r"\d+[A-Z]|[A-Z]+\d", word)])
+    return sorted((n for n in names if re.search(r"\d", n) and re.search(r"[A-Za-z]", n)), key=len, reverse=True) + ["COVID-19"]
 
 
 def check(draft, book):
@@ -35,6 +51,8 @@ def check(draft, book):
     if not any(PLACEHOLDER.search(line) for line in draft.splitlines()):
         problems.append("The draft uses no facts.")
 
+    names = _names(book)
+    previous = ""
     for number, line in enumerate(draft.splitlines(), 1):
         where = "Line %d: " % number
         table = TABLE.match(line.strip())
@@ -50,13 +68,14 @@ def check(draft, book):
             if not fact["sources"]:
                 problems.append(where + "{{%s}} has no source and cannot be used." % match.group(1))
             if fact["kind"] in ("change", "points"):
-                before = line[: match.start()]
+                before = previous + " " + line[: match.start()]  # the verb may end the line above
                 if fact["value"] < 0 and UP.search(before) or fact["value"] > 0 and DOWN.search(before):
                     problems.append(where + "the wording says the opposite of {{%s}} (%s)." % (match.group(1), fact["display"]))
+        previous = line
         prose = PLACEHOLDER.sub(" ", line)
         if "{{" in prose or "}}" in prose:
             problems.append(where + "a fact id is not closed properly.")
-        left = re.search(r"\S*\d\S*", ALLOWED.sub(" ", prose))
+        left = re.search(r"\S*\d\S*", ALLOWED.sub(" ", _without(prose, names)))
         if left:
             problems.append(where + 'typed number "%s". Use a fact id.' % left.group(0))
         rules = [(NUMBER_WORDS, "states an amount in words. Use a fact id."), (NO_DATA, "is something this data does not cover."),
