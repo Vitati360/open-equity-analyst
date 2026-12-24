@@ -1,8 +1,8 @@
 # Equity Analyst
 
-Three skills that write a shareable HTML report: `earnings-review` (the latest quarter against
-a year earlier), `company-snapshot` (the last five full years) and `peer-comparison` (against
-companies you name). The AI writes the words; code fills in every number and links it to
+Four skills that write a shareable HTML report: `earnings-review` (the latest quarter against
+a year earlier), `company-snapshot` (the last five full years), `segment-kpi-trends`
+(which parts drive growth and profit) and `peer-comparison` (against companies you name). The AI writes the words; code fills in every number and links it to
 its filing. A report with a typed or unsourced number is refused.
 
 Needs Python 3.9 or newer and a [Vitati360](https://vitati360.com) API key, sent only to the

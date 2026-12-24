@@ -13,7 +13,7 @@ ALLOWED = re.compile(r"\b(?:Q[1-4]\s+(?:FY\s?)?20\d\d|Q[1-4]|FY\s?20\d\d|20\d\d|
 NUMBER_WORDS = re.compile(r"\b(doubled|tripled|quadrupled|halved|(?:hundred|thousand|million|billion|trillion)s?|per ?cent|percentage points?)\b", re.I)
 NO_DATA = re.compile(r"\b(consensus|analysts? expect\w*|(?:beat|miss\w*|above|below|topp\w*) (?:the )?(?:estimates|expectations|forecasts)|(?:share|stock) price|price target|management (?:said|expects|noted|attributed))\b", re.I)
 PAID = re.compile(r"\b(paid|spent|returned|bought back|repurchased|of|by|to|was|were|totall?ed)\s*$", re.I)
-UP = re.compile(r"\b(rose|grew|increased|climbed|gained|expanded|up)(?:\s+(?:by|to))?\s*$", re.I)
+UP = re.compile(r"\b(added|rose|grew|increased|climbed|gained|expanded|up)(?:\s+(?:by|to))?\s*$", re.I)
 DOWN = re.compile(r"\b(fell|declined|decreased|dropped|shrank|contracted|narrowed|slipped|down)(?:\s+by)?\s*$", re.I)
 
 
@@ -43,7 +43,7 @@ def check(draft, book):
                 continue
             if not fact["sources"]:
                 problems.append(where + "{{%s}} has no source and cannot be used." % match.group(1))
-            if fact["kind"] == "change":
+            if fact["kind"] in ("change", "points"):
                 before = line[: match.start()]
                 if fact["value"] < 0 and UP.search(before) or fact["value"] > 0 and DOWN.search(before):
                     problems.append(where + "the wording says the opposite of {{%s}} (%s)." % (match.group(1), fact["display"]))
@@ -134,7 +134,7 @@ def _inline(text, book, sources):
         before = text[last: match.start()]
         fact = book["facts"][match.group(1)]
         shown = fact["display"]
-        if fact["kind"] == "change" and DOWN.search(text[: match.start()]):
+        if fact["kind"] in ("change", "points") and DOWN.search(text[: match.start()]):
             shown = shown.lstrip("-")
         elif fact.get("outflow") and PAID.search(text[: match.start()]):
             shown = shown.lstrip("-")

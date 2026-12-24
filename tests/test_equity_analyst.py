@@ -296,5 +296,81 @@ class Peers(unittest.TestCase):
         self.assertTrue(report.check(draft + "\nSales rose {{aa.revenueYoYGrowth}}.", book))
 
 
+class Trends(unittest.TestCase):
+    def build(self, **changes):
+        money = {"unitClass": "MONETARY", "unit": None}
+        metrics = [
+            {"section": "summaryFinancials", "metrics": [{"key": "revenue", "label": "Revenue", **money}]},
+            {"section": "segmentDetails", "metrics": [
+                {"key": "a", "label": "Service", "table": "Sales by Segment", **money},
+                {"key": "b", "label": "Equipment", "table": "Sales by Segment", **money},
+                {"key": "t", "label": "Total Sales", "table": "Sales by Segment", **money},
+                {"key": "x", "label": "Service", "table": "Other income by Segment", **money},
+                {"key": "pa", "label": "Service", "table": "Operating profit by Segment", **money},
+                {"key": "pb", "label": "Equipment", "table": "Operating profit by Segment", **money}]},
+            {"section": "operatingKpis", "metrics": [
+                {"key": "units", "label": "Units", "table": "Network", "unitClass": "COUNT", "unit": "unscaled"},
+                {"key": "new", "label": "New KPI", "table": "Network", "unitClass": "COUNT", "unit": "unscaled"}]}]
+        reports = []
+        for y, a, b, pa, pb, units in ((2025, 70e6, 40e6, 21e6, 2e6, 1200), (2024, 60e6, 45e6, 15e6, 3e6, 1100), (2023, 50e6, 50e6, 10e6, 5e6, 1000)):
+            reports.append({"fiscalYear": y, "fiscalPeriod": "FY", "periodEnd": "%d-12-31" % y,
+                            "summaryFinancials": {"revenue": a + b}, "sources": {"main": 0, "other": {}},
+                            "segmentDetails": {"a": a, "b": b, "t": a + b, "x": 1e6, "pa": pa, "pb": pb},
+                            "operatingKpis": {"units": units, **({"new": 5} if y == 2025 else {})}})
+        for (index, section, key), value in changes.get("change", {}).items():
+            reports[index][section][key] = value
+        if changes.get("no_tables"):
+            for m in metrics[1]["metrics"]:
+                m["table"] = None
+        return facts.build_trends(PROFILE, metrics, {"displayCurrency": "USD", "documents": FINANCIALS["documents"], "annualReports": reports})
+
+    def test_share_points_and_margin(self):
+        book = self.build()
+        shown = lambda i: book["facts"][i]["display"]
+        self.assertEqual((shown("seg1.1.share2023"), shown("seg1.1.share2025")), ("50.0%", "63.6%"))
+        self.assertEqual((shown("seg1.1.points"), shown("seg1.2.points")), ("+20.0 pp", "-10.0 pp"))  # company grew 10%
+        self.assertEqual((shown("margin1.1.2023"), shown("margin1.1.2025"), shown("margin1.1.change")), ("20.0%", "30.0%", "10.0 pp"))
+        self.assertEqual(next(t for t in book["tables"] if t["id"] == "margins")["title"], "Operating profit margin by segment")
+
+    def test_total_is_not_a_part(self):
+        mix = next(t for t in self.build()["tables"] if t["id"] == "mix-1")
+        self.assertEqual([r["label"] for r in mix["rows"]], ["Service", "Equipment"])
+
+    def test_short_kpi_history_is_left_out(self):
+        kpis = next(t for t in self.build()["tables"] if t["id"] == "kpis")
+        self.assertEqual([r["label"] for r in kpis["rows"]], ["Units"])
+
+    def test_sudden_change_is_pointed_out(self):
+        self.assertFalse(any("Sudden change" in n for n in self.build()["notes"]))
+        book = self.build(change={(0, "segmentDetails", "a"): 100e6, (0, "segmentDetails", "b"): 10e6})
+        self.assertTrue(any("Service in FY2025; Equipment in FY2025" in n for n in book["notes"]))
+
+    def test_overlapping_rows_are_pointed_out(self):
+        book = self.build(change={(0, "segmentDetails", "a"): 90e6})
+        self.assertTrue(any("Rows overlap" in n for n in book["notes"]))
+
+    def test_without_table_names_only_kpis_are_left(self):
+        book = self.build(no_tables=True)
+        self.assertEqual([t["id"] for t in book["tables"]], ["kpis"])
+        self.assertEqual(book["requiredSections"], ["In short", "KPIs", "What to watch"])
+        self.assertTrue(any("does not say which table" in n for n in book["notes"]))
+
+    def test_added_must_be_positive(self):
+        book = self.build()
+        draft = "\n".join("## " + s for s in book["requiredSections"]) + "\nService added {{seg1.1.points}}."
+        self.assertEqual(report.check(draft, book), [])
+        self.assertTrue(report.check(draft + "\nEquipment added {{seg1.2.points}}.", book))
+
+
+class Display(unittest.TestCase):
+    def test_kpi_units(self):
+        show = lambda *a: facts.display(a[0], a[1], "unscaled", "USD", a[2])
+        self.assertEqual(show(20.744, "MONETARY_PER_SHARE", "Yield (cents/RPM)"), "20.74 cents")
+        self.assertEqual(show(2.3, "MONETARY_PER_SHARE", "Fuel price ($/gallon)"), "$2.30")
+        self.assertEqual(show(3104000, "MONETARY_PER_SHARE", "Average Unit Volume ($)"), "$3.1m")
+        self.assertEqual(show(298045, "COUNT", "Seat Miles (millions)"), "298,045 million")
+        self.assertEqual(show(69.816, "NUMBER", "Fuel Efficiency"), "69.82")
+
+
 if __name__ == "__main__":
     unittest.main()

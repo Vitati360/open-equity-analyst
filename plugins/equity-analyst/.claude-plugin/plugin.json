@@ -1,7 +1,7 @@
 {
   "name": "equity-analyst",
-  "version": "0.3.0",
-  "description": "Earnings reviews, company snapshots and peer comparisons from company filings, with every number checked and sourced",
+  "version": "0.4.0",
+  "description": "Earnings reviews, company snapshots, segment and KPI trends, and peer comparisons from company filings, with every number checked and sourced",
   "author": { "name": "Vitati360", "url": "https://vitati360.com" },
   "license": "MIT",
   "keywords": ["equity-research", "earnings", "fundamentals", "sec-filings", "finance"]

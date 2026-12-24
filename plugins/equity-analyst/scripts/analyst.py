@@ -4,6 +4,7 @@
   analyst.py login                       save your Vitati360 API key
   analyst.py earnings TICKER             latest quarter: fetch data, list the facts to write with
   analyst.py snapshot TICKER             last five full years: the same
+  analyst.py trends TICKER               segments and KPIs over five full years
   analyst.py peers TICKER PEER PEER...   compare with companies you name; add :COUNTRY if not --country
   analyst.py report FACTS DRAFT          check the draft and write the HTML report
 """
@@ -113,7 +114,8 @@ def main():
     commands.add_parser("login").set_defaults(run=cmd_login)
     # Years to ask for: one more than needed, because the newest year may not be filed yet.
     for name, build, period, years in (("earnings", facts.build_earnings, "quarterly", 3),
-                                       ("snapshot", facts.build_snapshot, "annual", facts.SNAPSHOT_YEARS + 1)):
+                                       ("snapshot", facts.build_snapshot, "annual", facts.SNAPSHOT_YEARS + 1),
+                                       ("trends", facts.build_trends, "annual", facts.SNAPSHOT_YEARS + 1)):
         command = commands.add_parser(name)
         command.add_argument("ticker")
         command.add_argument("--country", default="us")

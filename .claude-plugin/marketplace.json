@@ -6,7 +6,7 @@
     {
       "name": "equity-analyst",
       "source": "./plugins/equity-analyst",
-      "description": "Earnings reviews, company snapshots and peer comparisons from company filings, with every number checked and sourced"
+      "description": "Earnings reviews, company snapshots, segment and KPI trends, and peer comparisons from company filings, with every number checked and sourced"
     }
   ]
 }

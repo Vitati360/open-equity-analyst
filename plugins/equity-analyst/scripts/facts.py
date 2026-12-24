@@ -53,18 +53,22 @@ def _scaled(value):
     return "{:,.0f}".format(size)
 
 
-def display(value, unit_class, unit, currency):
+def display(value, unit_class, unit, currency, label=""):
     sign = "-" if value < 0 else ""
+    if unit_class == "MONETARY_PER_SHARE" and "cents" in label.lower():
+        return "%s%.2f cents" % (sign, abs(value))
     money = SYMBOLS.get(currency, (currency or "") + " ")
-    if unit_class == "MONETARY":
+    if unit_class in ("MONETARY", "MONETARY_PER_SHARE") and (unit_class == "MONETARY" or abs(value) >= 1e6):
         return sign + money + _scaled(value)
-    if unit_class == "MONETARY_PER_SHARE":
+    if unit_class == "MONETARY_PER_SHARE" and abs(value) < 1e6:
         return "%s%s%.2f" % (sign, money, abs(value))
     if unit_class == "DIMENSIONLESS":
         return "%s%.2fx" % (sign, abs(value)) if unit == "unscaled" else "%s%.1f%%" % (sign, abs(value) * 100)
     if unit_class == "DAYS":
         return "%s%.0f days" % (sign, abs(value))
-    text = sign + (_scaled(value) if abs(value) >= 1e6 else "{:,.10g}".format(abs(value)))
+    text = sign + (_scaled(value) if abs(value) >= 1e6 else ("{:,.0f}" if value == int(value) else "{:,.2f}").format(abs(value)))
+    if "(million" in label.lower():
+        text += " million"
     return text + (" " + unit if unit and unit != "unscaled" else "")
 
 
@@ -116,7 +120,7 @@ class FactBook:
             "label": meta["label"],
             "period": period_name(report),
             "value": value,
-            "display": display(value, meta.get("unitClass"), meta.get("unit"), self.currency),
+            "display": display(value, meta.get("unitClass"), meta.get("unit"), self.currency, meta["label"]),
             "kind": "calculated" if meta.get("calculated") else "reported",
             "sources": [source],
         }
@@ -201,8 +205,11 @@ def _covers_part(book, now, keys, revenue):
     return covered < revenue * 0.95
 
 
-def segment_tables(book, now, prior, heads, notes):
-    """Segment tables, sales first. Rows whose table is unknown are left out: they cannot be told apart."""
+def segment_groups(book, now, notes):
+    """Segment tables as (rank, name, metric keys): whole-company sales 0, partial sales 1, the rest 2.
+
+    Rows whose table is unknown are left out: they cannot be told apart.
+    """
     groups = {}
     for key, meta in book.meta.get(SEGMENTS, {}).items():
         if meta.get("table") and _is_number(now.get(SEGMENTS, {}).get(key)):
@@ -221,8 +228,12 @@ def segment_tables(book, now, prior, heads, notes):
         ranked.append((0 if is_sales and not partial else 1 if is_sales else 2,
                        name + (" (part of the company only)" if partial else ""), keys))
     ranked.sort(key=lambda t: t[0])
+    return ranked
+
+
+def segment_tables(book, now, prior, heads, notes):
     tables = []
-    for number, (_, name, keys) in enumerate(ranked[:MAX_TABLES], 1):
+    for number, (_, name, keys) in enumerate(segment_groups(book, now, notes)[:MAX_TABLES], 1):
         keys.sort(key=lambda k: -abs(now[SEGMENTS][k]))
         rows = [book.row("seg%d.%d" % (number, i), now, prior, SEGMENTS, k) for i, k in enumerate(keys[:MAX_ROWS], 1)]
         tables.append({"id": "segments-%d" % number, "title": name, "heads": heads, "rows": [r for r in rows if r]})
@@ -293,7 +304,8 @@ def build_earnings(profile, metric_sections, financials):
     }
 
 
-def build_snapshot(profile, metric_sections, financials):
+def full_year_run(financials):
+    """Up to five full years in a row, oldest first."""
     by_year = {r["fiscalYear"]: r for r in financials.get("annualReports") or [] if _is_number(r.get(SUMMARY, {}).get("revenue"))}
     if not by_year or max(by_year) - 1 not in by_year:
         raise ValueError("This company does not have two full years of revenue here to compare.")
@@ -301,8 +313,12 @@ def build_snapshot(profile, metric_sections, financials):
     years = [last]
     while len(years) < SNAPSHOT_YEARS and years[0] - 1 in by_year:  # no gaps, or yearly growth is wrong
         years.insert(0, years[0] - 1)
+    return [by_year[y] for y in years]
+
+
+def build_snapshot(profile, metric_sections, financials):
+    run = full_year_run(financials)
     book = FactBook(financials, metric_sections)
-    run = [by_year[y] for y in years]
     tables, notes, missing = [], [], []
 
     for table_id, title, keys in SNAPSHOT_TABLES:
@@ -504,3 +520,184 @@ def _summary_metrics(sections):
 
 def _id(slug, key, kind):
     return "%s.%s.%s" % (slug, key, kind)
+
+
+TREND_TABLES = 3
+MAX_KPIS = 20
+MIN_KPI_YEARS = 3
+PROFIT = [re.compile(p, re.I) for p in (r"operating (income|profit|earnings)", r"\bebitda\b", r"\bebit\b", r"gross profit", r"income.*before.*tax")]
+NOT_PROFIT = re.compile(r"\bother\b|interest|non-?operating|margin", re.I)
+# A row this far from company growth in one year may be a regrouping, a purchase or a sale.
+JUMP = 0.25
+
+
+def _calculated(book, fact_id, label, period, value, shown, inputs, kind="calculated"):
+    sources = []
+    for fact in inputs:
+        sources += [s for s in fact["sources"] if s not in sources]
+    book.facts[fact_id] = {"label": label, "period": period, "value": value, "display": shown, "kind": kind, "sources": sources}
+    return fact_id
+
+
+def _percent(value):
+    text = "%.1f%%" % (value * 100)
+    return text[1:] if text == "-0.0%" else text
+
+
+def _yearly_table(book, table_id, title, prefix, section, keys, run):
+    """One row per metric, one column per year. Leading years nobody reported are dropped."""
+    run = list(run)
+    while len(run) > 1 and not any(_is_number(run[0].get(section, {}).get(k)) for k in keys):
+        run.pop(0)
+    rows = []
+    for number, key in enumerate(keys, 1):
+        name = "%s.%s" % (prefix, number if prefix.startswith("seg") else key)
+        cells = []
+        for report in run:
+            fact_id = "%s.%s" % (name, report["fiscalYear"])
+            cells.append(fact_id if book.reported(fact_id, report, section, key) else None)
+        if not any(cells):
+            continue
+        change = None
+        if len(run) > 1 and cells[0] and cells[-1] and book.yearly(name + ".change", book.facts[cells[0]], book.facts[cells[-1]], len(run) - 1, book.meta[section][key]):
+            change = name + ".change"
+        rows.append({"label": book.meta[section][key]["label"], "cells": cells + [change], "name": name})
+    return {"id": table_id, "title": title, "heads": [period_name(r) for r in run] + ["Change"], "rows": rows}, run
+
+
+def build_trends(profile, metric_sections, financials):
+    run = full_year_run(financials)
+    now = run[-1]
+    book = FactBook(financials, metric_sections)
+    tables, notes = [], []
+    revenue = {r["fiscalYear"]: book.reported("revenue.%s" % r["fiscalYear"], r, SUMMARY, "revenue") for r in run}
+    groups = segment_groups(book, now, notes)
+    is_total = lambda key: book.meta[SEGMENTS][key]["label"].lower().startswith("total")
+
+    sales = [g for g in groups if g[0] == 0 and sum(not is_total(k) for k in g[2]) > 1]
+    sales.sort(key=lambda g: not g[1].lower().endswith("by segment"))
+    if len(sales) > TREND_TABLES:
+        notes.append("Other sales tables not shown: %s." % "; ".join(g[1] for g in sales[TREND_TABLES:]))
+    jumps, overlaps = [], []
+    segment_rows = {}
+    for number, (_, title, keys) in enumerate(sales[:TREND_TABLES], 1):
+        keys.sort(key=lambda k: (is_total(k), -abs(now[SEGMENTS][k])))
+        if len(keys) > MAX_ROWS:
+            notes.append("%s: smaller rows not shown: %d." % (title, len(keys) - MAX_ROWS))
+        shown = [k for k in keys if not is_total(k)]
+        table, years = _yearly_table(book, "segments-%d" % number, title, "seg%d" % number, SEGMENTS, keys[:MAX_ROWS], run)
+        tables.append(table)
+        if title.lower().endswith("by segment") and not segment_rows:
+            segment_rows = {r["label"]: r for r in table["rows"]}
+        first, last = years[0]["fiscalYear"], now["fiscalYear"]
+        if sum(now[SEGMENTS][k] for k in shown) > now[SUMMARY]["revenue"] * 1.02:
+            overlaps.append(title)
+
+        mix = []
+        for row in table["rows"]:
+            if row["label"].lower().startswith("total"):
+                continue
+            old, new = book.facts.get("%s.%s" % (row["name"], first)), book.facts.get("%s.%s" % (row["name"], last))
+            cells = []
+            for year, fact in ((first, old), (last, new)):
+                base = revenue.get(year)
+                cells.append(_calculated(book, "%s.share%s" % (row["name"], year), row["label"] + ", share of company revenue", "FY%s" % year,
+                                         fact["value"] / base["value"], _percent(fact["value"] / base["value"]), (fact, base))
+                             if fact and base and base["value"] > 0 else None)
+            points = None
+            if old and new and first != last and revenue.get(first) and revenue[first]["value"] > 0:
+                value = (new["value"] - old["value"]) / revenue[first]["value"] * 100
+                text = "%+.1f pp" % value
+                points = _calculated(book, row["name"] + ".points", row["label"] + ", points of company growth", "FY%s to FY%s" % (first, last),
+                                     value, "0.0 pp" if text in ("+0.0 pp", "-0.0 pp") else text, (old, new, revenue[first]), "points")
+            mix.append({"label": row["label"], "cells": cells + [points]})
+            for before, after in zip(years, years[1:]):
+                a, b = (book.facts.get("%s.%s" % (row["name"], r["fiscalYear"])) for r in (before, after))
+                base, top = revenue.get(before["fiscalYear"]), revenue.get(after["fiscalYear"])
+                if a and b and base and top and a["value"] > 0 and max(a["value"] / base["value"], b["value"] / top["value"]) >= 0.05:
+                    if abs(b["value"] / a["value"] - top["value"] / base["value"]) > JUMP:
+                        jumps.append("%s in FY%s" % (row["label"], after["fiscalYear"]))
+        if len(years) > 1:
+            tables.append({"id": "mix-%d" % number, "title": "What drove growth: " + title, "showSources": True, "rows": mix,
+                           "heads": ["Share FY%s" % first, "Share FY%s" % last, "Added to growth"]})
+
+    margins = _segment_margins(book, groups, segment_rows, run)
+    if margins:
+        tables.append(margins)
+    kpis = [k for k in book.meta.get(KPIS, {}) if _is_number(now.get(KPIS, {}).get(k))
+            and sum(_is_number(r.get(KPIS, {}).get(k)) for r in run) >= min(MIN_KPI_YEARS, len(run))]
+    if len(kpis) > MAX_KPIS:
+        notes.append("More KPIs not shown: %d." % (len(kpis) - MAX_KPIS))
+    if kpis:
+        tables.append(_yearly_table(book, "kpis", "Operating KPIs", "kpi", KPIS, kpis[:MAX_KPIS], run)[0])
+    tables = [t for t in tables if any(c for r in t["rows"] for c in r["cells"])]
+    if not tables:
+        raise ValueError("%s has no segment or KPI history here. %s" % (profile["name"], " ".join(notes)))
+
+    if sales:
+        notes.append("Added to growth is the change in a row's sales, in percentage points of the first year's company revenue.")
+    else:
+        notes.append("No sales table covers the whole company by part, so growth is not split.")
+    if overlaps:
+        notes.append("Rows overlap or include sales between segments, so they add up to more than company revenue: %s." % "; ".join(overlaps))
+    if jumps:
+        notes.append("Sudden change, far from company growth: %s. It may be real, or come from regrouping, a purchase or a sale. The data does not say which." % "; ".join(dict.fromkeys(jumps)))
+    notes.append("Covers full years up to %s. Newer quarters are not included." % period_name(now))
+    finish_notes(book, notes)
+    ids = {t["id"] for t in tables}
+    sections = ["In short"] + (["What drives growth"] if "segments-1" in ids else []) + (["Where profit comes from"] if "margins" in ids else []) \
+        + (["KPIs"] if "kpis" in ids else []) + ["What to watch"]
+    return {
+        "skill": "segment-kpi-trends",
+        "title": "segment and KPI trends",
+        "company": profile,
+        "currency": book.currency,
+        "period": period_name(now),
+        "periodEnd": now.get("periodEnd"),
+        "prior": period_name(run[0]),
+        "documents": book.documents,
+        "facts": book.facts,
+        "tables": tables,
+        "notes": notes,
+        "requiredSections": sections,
+    }
+
+
+def _segment_margins(book, groups, segment_rows, run):
+    """Segment profit divided by segment sales, when both are reported for the same segments."""
+    if not segment_rows:
+        return None
+    for pattern in PROFIT:
+        for _, title, keys in groups:
+            measure = title[: -len(" by Segment")] if title.lower().endswith(" by segment") else ""
+            if not pattern.search(measure) or NOT_PROFIT.search(measure):
+                continue
+            by_label = {book.meta[SEGMENTS][k]["label"]: k for k in keys}
+            rows = []
+            for label, sales_row in segment_rows.items():
+                if label.lower().startswith("total") or label not in by_label:
+                    continue
+                name = sales_row["name"].replace("seg", "margin")
+                cells = []
+                for report in run:
+                    sold = book.facts.get("%s.%s" % (sales_row["name"], report["fiscalYear"]))
+                    profit_id = "%s.profit%s" % (name, report["fiscalYear"])
+                    earned = book.reported(profit_id, report, SEGMENTS, by_label[label])
+                    if not (sold and earned and sold["value"] > 0):
+                        book.facts.pop(profit_id, None)
+                        cells.append(None)
+                        continue
+                    ratio = earned["value"] / sold["value"]
+                    cells.append(_calculated(book, "%s.%s" % (name, report["fiscalYear"]), "%s, %s margin" % (label, measure.strip(" :")),
+                                             period_name(report), ratio, _percent(ratio), (earned, sold)))
+                change = None
+                if len(run) > 1 and cells[0] and cells[-1]:
+                    fact = book.change(name + ".change", book.facts[cells[-1]], book.facts[cells[0]], {"unitClass": "DIMENSIONLESS"})
+                    fact["label"] = "%s, change since %s" % (book.facts[cells[-1]]["label"], period_name(run[0]))
+                    change = name + ".change"
+                profit = name + ".profit%s" % run[-1]["fiscalYear"]
+                rows.append({"label": label, "cells": [profit if profit in book.facts else None] + cells + [change]})
+            if any(c for r in rows for c in r["cells"]):
+                return {"id": "margins", "title": "%s margin by segment" % measure.strip(" :"), "rows": rows, "heads":
+                        ["Profit " + period_name(run[-1])] + [period_name(r) for r in run] + ["Change"]}
+    return None
