@@ -4,6 +4,7 @@
   analyst.py login                       save your Vitati360 API key
   analyst.py earnings TICKER             latest quarter: fetch data, list the facts to write with
   analyst.py snapshot TICKER             last five full years: the same
+  analyst.py peers TICKER PEER PEER...   compare with companies you name; add :COUNTRY if not --country
   analyst.py report FACTS DRAFT          check the draft and write the HTML report
 """
 import argparse
@@ -11,6 +12,7 @@ import getpass
 import json
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 
@@ -29,20 +31,20 @@ def cmd_login(_args):
     print("Saved to %s" % api.KEY_FILE)
 
 
-def find_company(args):
-    path = api.company_path(args.ticker, args.country)
+def find_company(ticker, country):
+    path = api.company_path(ticker, country)
     try:
         return path, api.get(path)
     except api.ApiError as error:
-        if "not found" not in str(error) or len(args.ticker) < 2:
-            raise
-        found = api.get("/companies", q=args.ticker, limit=5)
+        if "not found" not in str(error) or len(ticker) < 2:
+            raise api.ApiError("%s: %s" % (ticker.upper(), error)) from None
+        found = api.get("/companies", q=ticker, limit=5)
         names = ", ".join("%s (%s, %s)" % (c["name"], c["ticker"].upper(), c["country"]) for c in found)
-        raise api.ApiError("No company with ticker %s.%s" % (args.ticker.upper(), " Did you mean: %s?" % names if names else "")) from None
+        raise api.ApiError("No company with ticker %s.%s" % (ticker.upper(), " Did you mean: %s?" % names if names else "")) from None
 
 
 def cmd_facts(args):
-    path, profile = find_company(args)
+    path, profile = find_company(args.ticker, args.country)
     financials = api.get(
         path + "/financials", period=args.period, fromYear=date.today().year - args.years, include="sources",
         sections=",".join((facts.SUMMARY, facts.SEGMENTS, facts.KPIS)),
@@ -50,11 +52,30 @@ def cmd_facts(args):
     show(args.build(profile, api.get(path + "/metrics"), financials), args.command)
 
 
+def cmd_peers(args):
+    wanted = []
+    for name in [args.ticker] + args.peers:
+        ticker, _, country = name.lower().partition(":")
+        if (ticker, country or args.country) not in wanted:
+            wanted.append((ticker, country or args.country))
+    if not 2 <= len(wanted) <= facts.MAX_PEERS + 1:
+        raise ValueError("Name one to %d peers, different from the company itself." % facts.MAX_PEERS)
+
+    def fetch(company):
+        path, profile = find_company(*company)
+        financials = api.get(path + "/financials", period="annual", fromYear=date.today().year - facts.PEER_YEARS,
+                             include="sources", sections=facts.SUMMARY)
+        return profile, api.get(path + "/metrics"), financials
+
+    with ThreadPoolExecutor(3) as pool:  # a few at a time, to stay polite to the API
+        show(facts.build_peers(list(pool.map(fetch, wanted))), args.command)
+
+
 def show(book, kind):
     """Saves the facts and prints them for the writer."""
     OUT.mkdir(exist_ok=True)
     safe = re.sub(r"[^A-Za-z0-9.-]", "_", book["company"]["ticker"].upper())
-    stem = "%s-%s-%s" % (safe, book["period"].replace(" ", "-"), kind)
+    stem = "%s-%s-%s" % (safe, book["period"].replace(" ", "-"), re.sub(r"[^A-Za-z0-9.-]", "_", book.get("fileTag") or kind))
     target = OUT / (stem + ".facts.json")
     target.write_text(json.dumps(book, indent=1, ensure_ascii=False), encoding="utf-8")
 
@@ -68,6 +89,7 @@ def show(book, kind):
         print()
     for note in book["notes"]:
         print("Note: " + note)
+    print("Note: For information only, not investment advice. See DISCLAIMER.md.")
 
 
 def cmd_report(args):
@@ -96,6 +118,11 @@ def main():
         command.add_argument("ticker")
         command.add_argument("--country", default="us")
         command.set_defaults(run=cmd_facts, build=build, period=period, years=years)
+    peers = commands.add_parser("peers")
+    peers.add_argument("ticker")
+    peers.add_argument("peers", nargs="+", metavar="PEER")
+    peers.add_argument("--country", default="us")
+    peers.set_defaults(run=cmd_peers)
     publish = commands.add_parser("report")
     publish.add_argument("facts")
     publish.add_argument("draft")

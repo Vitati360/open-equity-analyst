@@ -57,7 +57,8 @@ The reader is new to this company: help them see quickly whether it is a healthy
    ```
 
 5. Give the user the report path and a two-sentence takeaway. Take any number in chat from
-   the facts list exactly as shown.
+   the facts list exactly as shown. End with: "For information only, not investment advice."
+   If the user asks whether to buy, sell or hold, say this tool does not give advice.
 
 ## Writing with facts
 

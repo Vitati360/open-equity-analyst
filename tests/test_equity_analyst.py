@@ -158,6 +158,15 @@ class Render(unittest.TestCase):
         page = report.render(GOOD + "\n<script>alert()</script>", build())
         self.assertNotIn("<script>", page)
 
+    def test_disclaimer_is_always_there(self):
+        self.assertIn("Not investment advice", self.page.split("<h2>")[0])  # before the first section
+        self.assertIn("not liable for any loss", self.page)
+
+    def test_both_disclaimer_files_match(self):
+        root = Path(__file__).parent.parent
+        for name in ("DISCLAIMER.md", "LICENSE"):
+            self.assertEqual((root / name).read_text(encoding="utf-8"), (root / "plugins/equity-analyst" / name).read_text(encoding="utf-8"))
+
     def test_only_https_links(self):
         unsafe = copy.deepcopy(FINANCIALS)
         unsafe["documents"][0]["url"] = "javascript:alert()"
@@ -209,6 +218,82 @@ class Snapshot(unittest.TestCase):
     def test_one_year_is_not_enough(self):
         with self.assertRaises(ValueError):
             facts.build_snapshot(PROFILE, self.metrics, {**self.financials, "annualReports": self.financials["annualReports"][:1]})
+
+
+def peer(ticker, margin, growth=0.1, leverage=1.0, end="2025-12-31", ebitda=10e6, subsector="Machinery", country="us"):
+    profile = {"ticker": ticker, "name": ticker.upper() + " Inc", "country": country, "subsector": subsector}
+    rows = [{"key": k, "label": k, "unitClass": "DIMENSIONLESS", "unit": u} for k, u in
+            (("ebitdaMargin", None), ("revenueYoYGrowth", None), ("netDebtToEbitda", "unscaled"))]
+    values = {"revenue": 100e6, "ebitda": ebitda, "ebitdaMargin": margin, "revenueYoYGrowth": growth, "netDebtToEbitda": leverage}
+    return profile, [{"section": "summaryFinancials", "metrics": rows}], {
+        "documents": [{"form": "10-K", "filedAt": "2026-02-10", "url": "https://www.sec.gov/" + ticker}],
+        "annualReports": [{"fiscalYear": int(end[:4]), "fiscalPeriod": "FY", "periodEnd": end, "summaryFinancials": values,
+                           "sources": {"main": 0, "other": {}}}]}
+
+
+class Peers(unittest.TestCase):
+    def shown(self, book, fact_id):
+        return book["facts"][fact_id]["display"]
+
+    def test_median_leaves_out_the_subject(self):
+        book = facts.build_peers([peer("aa", 0.5), peer("bb", 0.1), peer("cc", 0.2), peer("dd", 0.4)])
+        self.assertEqual(self.shown(book, "peers.ebitdaMargin"), "20.0%")
+        self.assertEqual(self.shown(book, "aa.ebitdaMargin.gap"), "30.0 pp above")
+        self.assertEqual(self.shown(book, "aa.ebitdaMargin.rank"), "highest of 4")
+
+    def test_middle_and_last_rank(self):
+        book = facts.build_peers([peer("aa", 0.2, leverage=0.5), peer("bb", 0.1, leverage=1), peer("cc", 0.3, leverage=2)])
+        self.assertEqual(self.shown(book, "aa.ebitdaMargin.rank"), "2nd highest of 3")
+        self.assertEqual(self.shown(book, "aa.netDebtToEbitda.rank"), "lowest of 3")
+        self.assertEqual(self.shown(book, "aa.netDebtToEbitda.gap"), "1.00x below")
+
+    def test_equal_reads_as_level(self):
+        book = facts.build_peers([peer("aa", 0.2), peer("bb", 0.2)])
+        self.assertEqual(self.shown(book, "aa.ebitdaMargin.gap"), "level with")
+
+    def test_one_peer_has_no_median(self):
+        book = facts.build_peers([peer("aa", 0.2), peer("bb", 0.1)])
+        self.assertNotIn("Peer median", str(book["tables"]))
+
+    def test_nearest_year_is_used_and_a_distant_one_left_out(self):
+        near, far = peer("bb", 0.1, end="2026-06-30"), peer("cc", 0.1, end="2023-12-31")
+        book = facts.build_peers([peer("aa", 0.2), near, far])
+        self.assertEqual(book["prior"], "BB")
+        self.assertTrue(any("CC Inc was left out" in n for n in book["notes"]))
+        self.assertTrue(any("end at different times" in n for n in book["notes"]))
+
+    def test_no_debt_ratio_without_positive_ebitda(self):
+        book = facts.build_peers([peer("aa", 0.2), peer("bb", -0.1, ebitda=-1e6)])
+        self.assertNotIn("bb.netDebtToEbitda", book["facts"])
+        self.assertTrue(any("BB Inc had no positive EBITDA" in n for n in book["notes"]))
+
+    def test_same_ticker_in_two_countries(self):
+        book = facts.build_peers([peer("ew", 0.2), peer("ew", 0.1, country="ph")])
+        self.assertEqual(self.shown(book, "ew.ebitdaMargin"), "20.0%")
+        self.assertEqual(self.shown(book, "ew-ph.ebitdaMargin"), "10.0%")
+
+    def test_other_industry_is_named(self):
+        book = facts.build_peers([peer("aa", 0.2), peer("bb", 0.1, subsector="Retail")])
+        self.assertTrue(any("different industry group" in n for n in book["notes"]))
+
+    def test_nobody_left(self):
+        with self.assertRaisesRegex(ValueError, "BB Inc was left out"):
+            facts.build_peers([peer("aa", 0.2), peer("bb", 0.1, end="2020-12-31")])
+
+    def test_long_runs_of_sources_are_shortened(self):
+        book = facts.build_peers([peer("aa", 0.2), peer("bb", 0.1), peer("cc", 0.3), peer("dd", 0.4)])
+        draft = "\n".join("## " + s for s in book["requiredSections"]) + "\nIt is {{aa.ebitdaMargin.gap}} the median."
+        self.assertIn('<sup><a href="#s1">1</a>–<a href="#s4">4</a></sup>', report.render(draft, book))
+
+    def test_each_company_links_to_its_own_filing(self):
+        book = facts.build_peers([peer("aa", 0.2, growth=-0.05), peer("bb", 0.1)])
+        draft = "\n".join("## " + s for s in book["requiredSections"])
+        draft += "\n[[growth]]\nSales fell {{aa.revenueYoYGrowth}}. BB earned {{bb.ebitdaMargin}}."
+        self.assertEqual(report.check(draft, book), [])
+        page = report.render(draft, book)
+        self.assertIn("Sales fell 5.0%", page)
+        self.assertIn('<a href="https://www.sec.gov/bb" rel="noopener">BB Inc 10-K filed', page)
+        self.assertTrue(report.check(draft + "\nSales rose {{aa.revenueYoYGrowth}}.", book))
 
 
 if __name__ == "__main__":

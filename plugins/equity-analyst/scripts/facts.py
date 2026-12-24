@@ -4,6 +4,10 @@ The writer (an AI) refers to a fact by id. Only this file decides how a number
 reads, so a number in a report cannot be mistyped.
 """
 
+import re
+from datetime import date
+from statistics import median
+
 SUMMARY = "summaryFinancials"
 SEGMENTS = "segmentDetails"
 KPIS = "operatingKpis"
@@ -22,6 +26,17 @@ SNAPSHOT_TABLES = [
 ]
 TREND_METRICS = ["revenue", "ebitdaMargin", "freeCashFlow"]
 TREND_QUARTERS = 5
+PEER_YEARS = 3  # years to ask for, so an earlier year is there when the newest is not filed
+MAX_PEERS = 8
+PEER_TABLES = [
+    ("growth", "Growth", [("revenueYoYGrowth", "Revenue, 1 year"), ("revenue3yrCagr", "Revenue, 3 years, a year"), ("ebitda3yrCagr", "EBITDA, 3 years, a year")]),
+    ("profitability", "Profitability", [("grossMargin", "Gross margin"), ("ebitdaMargin", "EBITDA margin"), ("ebitMargin", "EBIT margin"), ("roic", "ROIC"), ("roe", "ROE")]),
+    ("cash", "Cash", [("fcfMargin", "FCF / revenue"), ("fcfConversion", "FCF / EBITDA"), ("capexRevenue", "Capex / revenue")]),
+    ("debt", "Debt", [("netDebtToEbitda", "Net debt / EBITDA"), ("eBITDAInterestExpenseX", "EBITDA / interest")]),
+]
+GROWTH_RATES = {"revenueYoYGrowth", "revenue3yrCagr", "ebitda3yrCagr"}
+# Say nothing useful when EBITDA is zero or negative.
+NEEDS_EBITDA = {"netDebtToEbitda", "fcfConversion"}
 # Stored as negative because money leaves the company.
 OUTFLOWS = {"dividendsPaidCf", "shareBuybacks"}
 MAX_TABLES = 5
@@ -331,3 +346,161 @@ def build_snapshot(profile, metric_sections, financials):
         "notes": notes,
         "requiredSections": sections,
     }
+
+
+def _date(report):
+    try:
+        return date.fromisoformat(report.get("periodEnd") or "")
+    except ValueError:
+        return None
+
+
+def _closest_year(reports, target):
+    """The full year ending nearest to the target date, if within nine months."""
+    dated = [(abs((_date(r) - target).days), r) for r in reports if _date(r)]
+    if not dated:
+        return None
+    gap, report = min(dated, key=lambda g: g[0])
+    return report if gap <= 275 else None
+
+
+def _ordinal(n):
+    return "%d%s" % (n, "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th"))
+
+
+def _gap(value, middle, unit):
+    size = abs(value - middle)
+    text = "%.2fx" % size if unit == "unscaled" else "%.1f pp" % (size * 100)
+    if float(text.split(" ")[0].rstrip("x")) == 0:
+        return "level with"
+    return "%s %s" % (text, "above" if value > middle else "below")
+
+
+def build_peers(companies):
+    """Compares companies on ratios. Each item is (profile, metric sections, financials); the first is the subject."""
+    def full_years(financials):
+        return [r for r in financials.get("annualReports") or [] if _is_number(r.get(SUMMARY, {}).get("revenue"))]
+
+    profile, _, own = companies[0]
+    own_years = [r for r in full_years(own) if _date(r)]
+    if not own_years:
+        raise ValueError("%s has no full year with revenue here to compare." % profile["name"])
+    now = max(own_years, key=_date)
+
+    documents, all_facts, notes, columns, taken = [], {}, [], [], set()
+    for company, metric_sections, financials in companies:
+        report = now if company is profile else _closest_year(full_years(financials), _date(now))
+        if report is None:
+            notes.append("%s was left out: it has no full year with revenue that ends close to %s." % (company["name"], now["periodEnd"]))
+            continue
+        slug = re.sub(r"[^a-z0-9]", "-", company["ticker"].lower())
+        if slug in taken:  # the same ticker in two countries
+            slug += "-" + company["country"].lower()
+        taken.add(slug)
+        book = FactBook(financials, metric_sections)
+        ebitda = report[SUMMARY].get("ebitda")
+        for _, _, metrics in PEER_TABLES:
+            for key, _ in metrics:
+                if key in NEEDS_EBITDA and _is_number(ebitda) and ebitda <= 0:
+                    continue
+                fact = book.reported("%s.%s" % (slug, key), report, SUMMARY, key)
+                if not fact:
+                    continue
+                fact["label"] = "%s, %s" % (company["name"], fact["label"])
+                if key in GROWTH_RATES:
+                    fact["kind"] = "change"
+                for source in fact["sources"]:
+                    if "document" in source:
+                        document = {**book.documents[source["document"]], "company": company["name"]}
+                        if document not in documents:
+                            documents.append(document)
+                        source["document"] = documents.index(document)
+                    else:
+                        source["company"] = company["name"]
+        all_facts.update(book.facts)
+        if _is_number(ebitda) and ebitda <= 0:
+            notes.append("%s had no positive EBITDA, so ratios to EBITDA are not shown for it." % company["name"])
+        if book.unsourced:
+            notes.append("%s: left out because no source filing is recorded: %s." % (company["name"], ", ".join(sorted(book.unsourced))))
+        columns.append((slug, company, report))
+
+    subject, peers = columns[0][0], columns[1:]
+    if not peers:
+        raise ValueError("Nothing to compare %s with. %s" % (profile["name"], " ".join(notes)))
+    middle_name = "Peer median" if len(peers) > 1 else peers[0][1]["name"]
+    standing, tables = [], []
+    for table_id, title, metrics in PEER_TABLES:
+        middle_row = []
+        for key, label in metrics:
+            mine = all_facts.get("%s.%s" % (subject, key))
+            others = [all_facts["%s.%s" % (s, key)] for s, _, _ in peers if "%s.%s" % (s, key) in all_facts]
+            middle_id = None
+            if others and len(others) >= min(2, len(peers)):
+                unit = next(m for _, sections, _ in companies for m in _summary_metrics(sections) if m["key"] == key).get("unit")
+                middle = median(f["value"] for f in others)
+                sources = []
+                for source in (s for f in others for s in f["sources"]):
+                    if source not in sources:
+                        sources.append(source)
+                middle_id = "peers.%s" % key
+                all_facts[middle_id] = {
+                    "label": "%s, %s" % (middle_name, label), "period": others[0]["period"], "value": middle,
+                    "display": display(middle, "DIMENSIONLESS", unit, None),
+                    "kind": "change" if key in GROWTH_RATES else "calculated", "sources": sources,
+                }
+                if mine:
+                    both = mine["sources"] + [s for s in sources if s not in mine["sources"]]
+                    base = {"label": "%s, %s" % (mine["label"], "against " + middle_name), "period": mine["period"], "sources": both}
+                    rank = 1 + sum(f["value"] > mine["value"] for f in others)
+                    size = len(others) + 1
+                    place = "highest" if rank == 1 else "lowest" if rank == size else _ordinal(rank) + " highest"
+                    all_facts[_id(subject, key, "gap")] = {**base, "value": mine["value"] - middle, "display": _gap(mine["value"], middle, unit), "kind": "gap"}
+                    all_facts[_id(subject, key, "rank")] = {**base, "value": rank, "display": "%s of %d" % (place, size), "kind": "rank"}
+            middle_row.append(middle_id)
+            if mine:
+                extra = [_id(subject, key, k) if middle_id else None for k in ("gap", "rank")]
+                standing.append({"label": label, "cells": ["%s.%s" % (subject, key), middle_id] + extra})
+        rows = []
+        for slug, company, report in columns:
+            cells = ["%s.%s" % (slug, key) if "%s.%s" % (slug, key) in all_facts else None for key, _ in metrics]
+            rows.append({"label": "%s (%s)" % (company["name"], _date(report).strftime("%b %Y")), "cells": cells})
+        if len(peers) > 1:
+            rows.append({"label": middle_name, "cells": middle_row})
+        tables.append({"id": table_id, "title": title, "heads": [label for _, label in metrics], "rows": rows if any(c for r in rows for c in r["cells"]) else [], "showSources": True})
+    tables.insert(0, {"id": "standing", "title": "%s against its peers" % profile["name"], "rows": standing,
+                      "heads": [profile["ticker"].upper(), middle_name, "Difference", "Rank"], "showSources": True})
+
+    notes.append("Peers were chosen by the user. The date after each name is the end of the full year used.")
+    if len(peers) > 1:
+        notes.append("The peer median leaves out %s. A rank says who is highest, not who is best." % profile["name"])
+    if any(abs((_date(r) - _date(now)).days) > 45 for _, _, r in columns):
+        notes.append("Financial years end at different times, so the figures cover partly different months.")
+    odd = [c["name"] for _, c, _ in peers if c.get("subsector") and profile.get("subsector") and c["subsector"] != profile["subsector"]]
+    if odd:
+        notes.append("In a different industry group from %s: %s." % (profile["name"], ", ".join(odd)))
+    if not any("document" in s for f in all_facts.values() for s in f["sources"]):
+        notes.append("Filing links are not available, so sources show the filing date only.")
+    names = [c["ticker"].upper() for _, c, _ in peers]
+    return {
+        "skill": "peer-comparison",
+        "title": "peer comparison",
+        "company": profile,
+        "currency": None,
+        "period": period_name(now),
+        "periodEnd": now.get("periodEnd"),
+        "prior": ", ".join(names),
+        "fileTag": "peers-" + "-".join(names),
+        "documents": documents,
+        "facts": all_facts,
+        "tables": [t for t in tables if t["rows"]],
+        "notes": notes,
+        "requiredSections": ["In short", "Growth", "Profitability", "Cash and debt", "What to watch"],
+    }
+
+
+def _summary_metrics(sections):
+    return [m for s in sections if s["section"] == SUMMARY for m in s["metrics"]]
+
+
+def _id(slug, key, kind):
+    return "%s.%s.%s" % (slug, key, kind)

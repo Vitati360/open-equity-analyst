@@ -6,7 +6,12 @@ Ask how a company's quarter went and get a report you can share. Every figure co
 the company's filings and is numbered back to its source. If the AI types a number itself,
 or uses one with no source, the report is refused.
 
-> **Early version.** Two skills so far. For information only, not investment advice.
+> **⚠️ NOT INVESTMENT ADVICE. For information and education only.**
+> AI writes the text and can make mistakes, and the data can be wrong. Check everything against
+> the original filings. **You use this software at your own risk. Vitati360 and the contributors
+> are not liable for any loss that comes from using it.** Read the full [disclaimer](DISCLAIMER.md).
+
+This is an early version, with three skills so far.
 
 ## Skills
 
@@ -14,8 +19,9 @@ or uses one with no source, the report is refused.
 |---|---|
 | `earnings-review` | The latest quarter against a year earlier: results, segments, KPIs, cash and debt, and what to watch |
 | `company-snapshot` | The last five full years: growth, profitability, cash, debt, and where the money comes from |
+| `peer-comparison` | A company against peers you name: growth, margins, returns, cash and debt, with medians and ranks |
 
-Planned: peer comparison, segment and KPI trends, valuation at your price,
+Planned: segment and KPI trends, valuation at your price,
 and investor-style checklists.
 
 ## Install in Claude Code
@@ -38,6 +44,8 @@ Or set `VITATI360_API_KEY`. The key is sent only to the Vitati360 API. Then ask:
 > How was Cummins' latest quarter?
 >
 > Give me a snapshot of Cummins.
+>
+> Compare Cummins with Dover, Parker-Hannifin and Illinois Tool Works.
 
 Reports are saved in `equity-analyst-reports/` in your current folder.
 
@@ -64,4 +72,6 @@ No packages to install. Run the tests with:
 python3 -m unittest discover tests
 ```
 
-MIT licence.
+## Licence and disclaimer
+
+[MIT licence](LICENSE). By using this software you accept the [disclaimer](DISCLAIMER.md).
