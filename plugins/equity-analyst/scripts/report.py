@@ -11,7 +11,11 @@ TABLE = re.compile(r"^\[\[([a-z0-9-]+)\]\]$")
 # Digits allowed in prose: periods, years and form names.
 ALLOWED = re.compile(r"\b(?:Q[1-4]\s+(?:FY\s?)?20\d\d|Q[1-4]|FY\s?20\d\d|20\d\d|10-[KQ]|8-K|20-F|6-K)\b")
 NUMBER_WORDS = re.compile(r"\b(doubled|tripled|quadrupled|halved|(?:hundred|thousand|million|billion|trillion)s?|per ?cent|percentage points?)\b", re.I)
-NO_DATA = re.compile(r"\b(consensus|analysts? expect\w*|(?:beat|miss\w*|above|below|topp\w*) (?:the )?(?:estimates|expectations|forecasts)|(?:share|stock) price|price target|management (?:said|expects|noted|attributed))\b", re.I)
+NO_DATA = re.compile(r"\b(consensus|analysts? expect\w*|(?:beat|miss\w*|above|below|topp\w*) (?:the )?(?:estimates|expectations|forecasts)|management (?:said|expects|noted|attributed))\b", re.I)
+PRICE = re.compile(r"\b(?:share|stock) price\b", re.I)
+# Never in any report: this project gives no advice.
+ADVICE = re.compile(r"\b(under-?valued|over-?valued|mispriced|price targets?|target prices?|upside|(?:strong|clear) (?:buy|sell)|(?:should|must|recommend\w*) (?:to )?(?:buy|sell|hold)\w*|(?:buy|sell|hold) (?:rating|recommendation|the (?:shares|stock)))\b", re.I)
+WORTH = re.compile(r"\b(cheap\w*|expensive\w*|bargain|fair(?:ly)? valued?|intrinsic value|margin of safety)\b", re.I)
 PAID = re.compile(r"\b(paid|spent|returned|bought back|repurchased|of|by|to|was|were|totall?ed)\s*$", re.I)
 UP = re.compile(r"\b(added|rose|grew|increased|climbed|gained|expanded|up)(?:\s+(?:by|to))?\s*$", re.I)
 DOWN = re.compile(r"\b(fell|declined|decreased|dropped|shrank|contracted|narrowed|slipped|down)(?:\s+by)?\s*$", re.I)
@@ -53,8 +57,11 @@ def check(draft, book):
         left = re.search(r"\S*\d\S*", ALLOWED.sub(" ", prose))
         if left:
             problems.append(where + 'typed number "%s". Use a fact id.' % left.group(0))
-        for pattern, reason in ((NUMBER_WORDS, "states an amount in words. Use a fact id."),
-                                (NO_DATA, "is something this data does not cover.")):
+        rules = [(NUMBER_WORDS, "states an amount in words. Use a fact id."), (NO_DATA, "is something this data does not cover."),
+                 (ADVICE, "reads as investment advice. This tool gives none.")]
+        # Only the valuation check knows a price, and it must not judge it.
+        rules.append((WORTH, "judges the price. Say what the price assumes instead.") if "price" in facts else (PRICE, "is something this data does not cover."))
+        for pattern, reason in rules:
             word = pattern.search(prose)
             if word:
                 problems.append(where + '"%s" %s' % (word.group(0), reason))
@@ -121,6 +128,8 @@ class _Sources:
                 body = html.escape(text)
                 if url.startswith("https://"):
                     body = '<a href="%s" rel="noopener">%s</a>' % (html.escape(url, quote=True), body)
+            elif "note" in source:
+                body = html.escape(source["note"])
             else:
                 body = html.escape(" ".join(x for x in (source.get("company"), "%s results, filed %s" % (source["period"], source["filedAt"])) if x))
             items.append('<li id="s%d">%s</li>' % (n, body))
@@ -205,4 +214,4 @@ def render(draft, book):
         "<footer>Text written by AI. Numbers filled in by code from company filings. Data: "
         '<a href="https://vitati360.com">Vitati360</a>.<p>%s</p></footer>'
         "</main></body></html>"
-    ) % (html.escape(title), STYLE, html.escape(title), html.escape(meta), WARNING, "".join(body), notes, sources.listing(), DISCLAIMER)
+    ) % (html.escape(title), STYLE, html.escape(title), html.escape(meta), WARNING + ("<br><strong>%s</strong>" % html.escape(book["warning"]) if book.get("warning") else ""), "".join(body), notes, sources.listing(), DISCLAIMER)

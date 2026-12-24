@@ -6,6 +6,7 @@
   analyst.py snapshot TICKER             last five full years: the same
   analyst.py trends TICKER               segments and KPIs over five full years
   analyst.py peers TICKER PEER PEER...   compare with companies you name; add :COUNTRY if not --country
+  analyst.py value TICKER PRICE          what a share price you enter assumes
   analyst.py report FACTS DRAFT          check the draft and write the HTML report
 """
 import argparse
@@ -72,6 +73,16 @@ def cmd_peers(args):
         show(facts.build_peers(list(pool.map(fetch, wanted))), args.command)
 
 
+def cmd_value(args):
+    if not args.currency and args.country.lower() != "us":
+        raise ValueError("Add --currency with the currency of the price, such as --currency EUR.")
+    path, profile = find_company(args.ticker, args.country)
+    financials = api.get(path + "/financials", period="all", fromYear=date.today().year - facts.SNAPSHOT_YEARS - 1,
+                         include="sources", sections=facts.SUMMARY)
+    show(facts.build_valuation(profile, api.get(path + "/metrics"), financials, args.price, args.currency or "USD",
+                               date.today().isoformat()), args.command)
+
+
 def show(book, kind):
     """Saves the facts and prints them for the writer."""
     OUT.mkdir(exist_ok=True)
@@ -125,6 +136,12 @@ def main():
     peers.add_argument("peers", nargs="+", metavar="PEER")
     peers.add_argument("--country", default="us")
     peers.set_defaults(run=cmd_peers)
+    value = commands.add_parser("value")
+    value.add_argument("ticker")
+    value.add_argument("price", type=float)
+    value.add_argument("--currency", help="currency of the price; USD for US companies")
+    value.add_argument("--country", default="us")
+    value.set_defaults(run=cmd_value)
     publish = commands.add_parser("report")
     publish.add_argument("facts")
     publish.add_argument("draft")

@@ -701,3 +701,192 @@ def _segment_margins(book, groups, segment_rows, run):
                 return {"id": "margins", "title": "%s margin by segment" % measure.strip(" :"), "rows": rows, "heads":
                         ["Profit " + period_name(run[-1])] + [period_name(r) for r in run] + ["Change"]}
     return None
+
+
+DISCOUNT_RATES = (0.08, 0.10, 0.12)
+TERMINAL_GROWTH = 0.025
+GROWTH_YEARS = 10
+NOT_FOR = re.compile(r"\b(bank|insur|lend)", re.I)
+VALUATION_WARNING = "This is not a price target or an opinion on what the shares are worth. It shows what the price entered would mean under stated assumptions."
+
+
+def present_value(cash, growth, rate, terminal=TERMINAL_GROWTH, years=GROWTH_YEARS):
+    total = 0.0
+    for year in range(1, years + 1):
+        cash *= 1 + growth
+        total += cash / (1 + rate) ** year
+    return total + cash * (1 + terminal) / (rate - terminal) / (1 + rate) ** years
+
+
+def implied_growth(target, cash, rate):
+    """Yearly growth over ten years that makes the cash flows worth the target. None when outside -50% to +100%."""
+    if cash <= 0 or target <= 0:
+        return None
+    low, high = -0.5, 1.0
+    if not present_value(cash, low, rate) <= target <= present_value(cash, high, rate):
+        return None
+    for _ in range(80):
+        middle = (low + high) / 2
+        if present_value(cash, middle, rate) < target:
+            low = middle
+        else:
+            high = middle
+    return (low + high) / 2
+
+
+def _last_four_quarters(financials):
+    order = {"Q1": 1, "Q2": 2, "Q3": 3, "Q4": 4}
+    by_rank = {r["fiscalYear"] * 4 + order[r["fiscalPeriod"]]: r for r in financials.get("quarterlyReports") or []
+               if r["fiscalPeriod"] in order and _is_number(r.get(SUMMARY, {}).get("revenue"))}
+    if not by_rank:
+        return None
+    newest = max(by_rank)
+    run = [by_rank.get(newest - n) for n in (3, 2, 1, 0)]
+    return run if all(run) else None
+
+
+def build_valuation(profile, metric_sections, financials, price, currency, today):
+    if NOT_FOR.search("%s %s" % (profile.get("sector") or "", profile.get("subsector") or "")):
+        raise ValueError("This check does not suit banks, insurers or lenders: free cash flow and net debt mean something else for them.")
+    if not 0 < price < float("inf"):
+        raise ValueError("The price must be a number above zero.")
+    book = FactBook(financials, metric_sections)
+    if currency.upper() != (book.currency or "").upper():
+        raise ValueError("%s reports in %s, but the price is in %s. This check needs both in the same currency." % (profile["name"], book.currency, currency.upper()))
+    years = full_year_run(financials)
+    quarters = _last_four_quarters(financials)
+    # Quarters older than the newest full year would be out of date.
+    if quarters and _date(quarters[-1]) and _date(years[-1]) and _date(quarters[-1]) < _date(years[-1]):
+        quarters = None
+    basis = quarters or [years[-1]]
+    newest = basis[-1]
+    span = "Last 12 months to %s" % period_name(newest) if quarters else period_name(newest)
+    notes, facts = [], book.facts
+    money = lambda v: display(v, "MONETARY", None, book.currency)
+
+    facts["price"] = {"label": "Share price entered", "period": today, "value": price, "kind": "input",
+                      "display": display(price, "MONETARY_PER_SHARE", "unscaled", book.currency),
+                      "sources": [{"note": "Share price entered by the user on %s, not checked" % today}]}
+    assumed = {"sources": [{"note": "Assumptions of this check: growth for %d years, then %s a year for ever, discounted at the rate shown" % (GROWTH_YEARS, _percent(TERMINAL_GROWTH))}]}
+
+    def add(fact_id, label, value, shown, inputs, kind="calculated"):
+        return _calculated(book, fact_id, label, span, value, shown, inputs, kind)
+
+    def twelve_months(fact_id, key):
+        meta = book.meta.get(SUMMARY, {}).get(key)
+        parts = [book.reported("_%s%d" % (key, n), r, SUMMARY, key) for n, r in enumerate(basis)]
+        for n in range(len(basis)):
+            facts.pop("_%s%d" % (key, n), None)
+        if not meta or not all(parts):
+            return None
+        value = sum(p["value"] for p in parts)
+        add(fact_id, "%s, %s" % (meta["label"], span[0].lower() + span[1:] if quarters else span), value, money(value), parts)
+        return facts[fact_id]
+
+    shares = book.reported("shares", newest, SUMMARY, "sharesDiluted")
+    if not shares or shares["value"] <= 0:
+        raise ValueError("%s has no recent share count here, so the price cannot be turned into a company value." % profile["name"])
+    shares["display"] = _scaled(shares["value"])
+    cap = facts[add("marketCap", "Market value of the shares", price * shares["value"], money(price * shares["value"]), (facts["price"], shares))]
+    debt = book.reported("netDebt", newest, SUMMARY, "netDebt")
+    others = [f for f in (book.reported("minorities", newest, SUMMARY, "nonControllingInterest"),
+                          book.reported("preferred", newest, SUMMARY, "preferredStock")) if f]
+    ev = None
+    if debt:
+        value = cap["value"] + debt["value"] + sum(f["value"] for f in others)
+        ev = facts[add("ev", "Enterprise value", value, money(value), [cap, debt] + others)]
+
+    flows = {name: twelve_months(name, key) for name, key in (
+        ("revenue", "revenue"), ("ebitda", "ebitda"), ("ebit", "ebit"), ("netProfit", "net_profit_to_parent"), ("fcf", "freeCashFlow"))}
+    rows = [{"label": label, "cells": [i]} for i, label in (
+        ("price", "Share price entered"), ("shares", "Diluted shares"), ("marketCap", "Market value of the shares"),
+        ("netDebt", "Net debt"), ("minorities", "Non-controlling interest"), ("preferred", "Preferred stock"), ("ev", "Enterprise value")) if i in facts]
+    tables = [{"id": "price", "title": "From share price to company value", "heads": [period_name(newest)], "rows": rows}]
+
+    multiples, skipped = [], []
+    for fact_id, label, top, bottom in (
+            ("pe", "Price / earnings", cap, flows["netProfit"]), ("evEbitda", "EV / EBITDA", ev, flows["ebitda"]),
+            ("evEbit", "EV / EBIT", ev, flows["ebit"]), ("evSales", "EV / revenue", ev, flows["revenue"])):
+        if not top or not bottom:
+            skipped.append(label + " (missing data)")
+        elif top["value"] <= 0 or bottom["value"] <= 0:
+            skipped.append(label + " (zero or negative)")
+        else:
+            ratio = top["value"] / bottom["value"]
+            base = next(name for name, fact in flows.items() if fact is bottom)
+            multiples.append({"label": label, "cells": [add(fact_id, label, ratio, "%.1fx" % ratio, (top, bottom)), base]})
+    if flows["fcf"]:
+        value = flows["fcf"]["value"] / cap["value"]
+        multiples.append({"label": "Free cash flow yield", "cells": [add("fcfYield", "Free cash flow / market value", value, _percent(value), (flows["fcf"], cap)), "fcf"]})
+    else:
+        skipped.append("Free cash flow yield (missing data)")
+    tables.append({"id": "multiples", "title": "What the price means", "heads": ["At this price", span], "rows": multiples})
+    if skipped:
+        notes.append("Not shown: %s." % ", ".join(skipped))
+
+    # Two starting points, because one year of free cash flow can be unusual.
+    margins = []
+    for report in years:
+        cash, sold = (book.reported("_%s" % k, report, SUMMARY, k) for k in ("freeCashFlow", "revenue"))
+        if cash and sold:
+            margins.append((cash["value"] / sold["value"], cash, sold))
+        facts.pop("_freeCashFlow", None)
+        facts.pop("_revenue", None)
+    starts = [("fcf", "Free cash flow, " + span[0].lower() + span[1:] if quarters else "Free cash flow, " + span, flows["fcf"])]
+    if len(margins) >= 3 and flows["revenue"]:
+        average = sum(m[0] for m in margins) / len(margins)
+        value = average * flows["revenue"]["value"]
+        inputs = [flows["revenue"]] + [f for m in margins for f in m[1:]]
+        label = "Free cash flow at the %d-year average margin" % len(margins)
+        starts.append(("fcfAverage", label, facts[add("fcfAverage", label, value, money(value), inputs)]))
+    implied = []
+    for start_id, label, start in starts:
+        if not start:
+            continue
+        cells = [start_id]
+        for rate in DISCOUNT_RATES:
+            growth = implied_growth(cap["value"], start["value"], rate)
+            cells.append(None if growth is None else add("%s.growth%d" % (start_id, round(rate * 100)), "%s: yearly growth the price assumes at a %d%% discount rate" % (label, round(rate * 100)),
+                                                         growth, _percent(growth) + " a year", (start, cap, assumed), "change"))
+        implied.append({"label": label, "cells": cells})
+    if any(c for r in implied for c in r["cells"][1:]):
+        tables.append({"id": "implied", "title": "Growth in free cash flow the price assumes, for %d years" % GROWTH_YEARS, "rows": implied, "showSources": True,
+                       "heads": ["Starting cash flow"] + ["%d%% discount rate" % round(r * 100) for r in DISCOUNT_RATES]})
+    if any(c is None for r in implied for c in r["cells"]):
+        notes.append("Assumed growth is not shown when the starting cash flow is zero or negative, or the answer falls outside -50% to +100% a year.")
+
+    past = []
+    for key, name in (("revenue", "pastRevenue"), ("ebitda", "pastEbitda"), ("freeCashFlow", "pastFcf")):
+        cells = []
+        for report in (years[0], years[-1]):
+            fact_id = "%s.%s" % (name, report["fiscalYear"])
+            cells.append(fact_id if book.reported(fact_id, report, SUMMARY, key) else None)
+        if not any(cells):
+            continue
+        change = name + ".change" if all(cells) and book.yearly(name + ".change", facts[cells[0]], facts[cells[1]], len(years) - 1, book.meta[SUMMARY][key]) else None
+        past.append({"label": book.meta[SUMMARY][key]["label"], "cells": cells + [change]})
+    tables.append({"id": "past", "title": "What the company has done", "heads": [period_name(years[0]), period_name(years[-1]), "Change"], "rows": past})
+
+    notes.append("The share price was typed by the user and was not checked. The share count is the newest diluted average, so it must match the price: "
+                 "check for a stock split since %s, and use the price of one ordinary share, not of a depositary receipt." % (newest.get("periodEnd") or period_name(newest)))
+    notes.append("The assumed growth compares free cash flow with the market value of the shares. It uses %d years of steady growth, then %s a year for ever. "
+                 "These are assumptions, not forecasts, and small changes move the answer a lot." % (GROWTH_YEARS, _percent(TERMINAL_GROWTH)))
+    notes.append("Free cash flow is before the cost of paying staff in shares, which makes companies that do this look better.")
+    if len(years) > 2:
+        notes.append("Past change compares %s with %s only; the years between can differ a lot." % (period_name(years[0]), period_name(years[-1])))
+    finish_notes(book, notes)
+    return {
+        "skill": "valuation-check",
+        "title": "what the price assumes",
+        "company": profile,
+        "currency": book.currency,
+        "period": period_name(newest),
+        "periodEnd": newest.get("periodEnd"),
+        "prior": "a price of " + facts["price"]["display"],
+        "warning": VALUATION_WARNING,
+        "documents": book.documents,
+        "facts": facts,
+        "tables": [t for t in tables if t["rows"]],
+        "notes": notes,
+        "requiredSections": ["In short", "What you pay", "What the price assumes", "What to watch"],
+    }

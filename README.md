@@ -11,7 +11,7 @@ or uses one with no source, the report is refused.
 > the original filings. **You use this software at your own risk. Vitati360 and the contributors
 > are not liable for any loss that comes from using it.** Read the full [disclaimer](DISCLAIMER.md).
 
-This is an early version, with four skills so far.
+This is an early version, with five skills so far.
 
 ## Skills
 
@@ -20,10 +20,10 @@ This is an early version, with four skills so far.
 | `earnings-review` | The latest quarter against a year earlier: results, segments, KPIs, cash and debt, and what to watch |
 | `company-snapshot` | The last five full years: growth, profitability, cash, debt, and where the money comes from |
 | `segment-kpi-trends` | Which segments, products and regions drove growth and profit over five full years, and how the KPIs moved |
+| `valuation-check` | What a share price **you enter** means: P/E, EV multiples, cash flow yield, and the growth that price assumes. No price target |
 | `peer-comparison` | A company against peers you name: growth, margins, returns, cash and debt, with medians and ranks |
 
-Planned: valuation at your price,
-and investor-style checklists.
+Planned: investor-style checklists.
 
 ## Install in Claude Code
 
@@ -48,6 +48,8 @@ Or set `VITATI360_API_KEY`. The key is sent only to the Vitati360 API. Then ask:
 >
 > What is driving growth at Otis?
 >
+> What growth does a price of $500 assume for Cummins?
+>
 > Compare Cummins with Dover, Parker-Hannifin and Illinois Tool Works.
 
 Reports are saved in `equity-analyst-reports/` in your current folder.
@@ -64,8 +66,8 @@ The checks cover the report file. They can't control what an assistant says in c
 
 ## What it doesn't do
 
-No share prices, news, analyst estimates or management comments. It never recommends
-buying or selling.
+No news, analyst estimates or management comments, and no share prices of its own: you enter the
+price. It never gives a price target or recommends buying or selling.
 
 ## Development
 

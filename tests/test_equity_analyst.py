@@ -372,5 +372,76 @@ class Display(unittest.TestCase):
         self.assertEqual(show(69.816, "NUMBER", "Fuel Efficiency"), "69.82")
 
 
+def valued(price=10.0, currency="USD", sector="Industrials", quarters=4, **last):
+    money = {"unitClass": "MONETARY", "unit": None}
+    keys = ("revenue", "ebitda", "ebit", "net_profit_to_parent", "freeCashFlow", "netDebt", "nonControllingInterest", "preferredStock")
+    metrics = [{"section": "summaryFinancials", "metrics": [{"key": k, "label": k, **money} for k in keys]
+                + [{"key": "sharesDiluted", "label": "Diluted", "unitClass": "SHARES", "unit": None}]}]
+
+    def period(y, p, end, scale, shares):
+        return {"fiscalYear": y, "fiscalPeriod": p, "periodEnd": end, "sources": {"main": 0, "other": {}}, "summaryFinancials": {
+            "revenue": 100e6 * scale, "ebitda": 20e6 * scale, "ebit": 16e6 * scale, "net_profit_to_parent": 10e6 * scale,
+            "freeCashFlow": 8e6 * scale, "netDebt": 50e6, "nonControllingInterest": 5e6, "sharesDiluted": shares}}
+    # The company split its shares 4 for 1 before the newest quarter.
+    q = [period(2026, "Q2", "2026-06-30", 0.3, 40e6), period(2026, "Q1", "2026-03-31", 0.3, 10e6),
+         period(2025, "Q4", "2025-12-31", 0.3, 10e6), period(2025, "Q3", "2025-09-30", 0.3, 10e6)][:quarters]
+    if q:
+        q[0]["summaryFinancials"].update(last)
+    years = [period(y, "FY", "%d-12-31" % y, 1, 10e6) for y in (2025, 2024, 2023)]
+    return facts.build_valuation({**PROFILE, "sector": sector}, metrics, {
+        "displayCurrency": "USD", "documents": FINANCIALS["documents"], "annualReports": years, "quarterlyReports": q}, price, currency, "2026-12-24")
+
+
+class Valuation(unittest.TestCase):
+    def test_multiples_use_newest_shares_and_twelve_months(self):
+        book = valued()
+        shown = lambda i: book["facts"][i]["display"]
+        self.assertEqual(shown("marketCap"), "$400.0m")  # 40m shares after the split
+        self.assertEqual(shown("ev"), "$455.0m")
+        self.assertEqual((shown("pe"), shown("evEbitda"), shown("fcfYield")), ("33.3x", "19.0x", "2.4%"))
+
+    def test_full_year_is_used_when_a_quarter_is_missing(self):
+        book = valued(quarters=3)
+        self.assertEqual(book["period"], "FY2025")
+        self.assertEqual(book["facts"]["pe"]["display"], "10.0x")
+
+    def test_growth_matches_the_constant_growth_formula(self):
+        for rate in facts.DISCOUNT_RATES:  # growing at the terminal rate throughout has a one-line answer
+            worth = 100 * 1.025 / (rate - 0.025)
+            self.assertAlmostEqual(facts.present_value(100, 0.025, rate), worth, places=6)
+            self.assertAlmostEqual(facts.implied_growth(worth, 100, rate), 0.025, places=9)
+
+    def test_higher_price_assumes_more_growth(self):
+        low, high = (valued(price=p)["facts"]["fcf.growth10"]["value"] for p in (5.0, 10.0))
+        self.assertLess(low, high)
+        self.assertIsNone(facts.implied_growth(1e15, 1, 0.1))
+
+    def test_losses_are_left_out_not_shown_as_multiples(self):
+        book = valued(net_profit_to_parent=-50e6, freeCashFlow=-50e6)
+        self.assertNotIn("pe", book["facts"])
+        self.assertNotIn("fcf.growth10", book["facts"])
+        self.assertIn("fcfAverage.growth10", book["facts"])
+        self.assertTrue(any("Price / earnings (zero or negative)" in n for n in book["notes"]))
+
+    def test_refuses_what_it_cannot_do(self):
+        for bad in ({"currency": "EUR"}, {"price": 0.0}, {"price": float("nan")}, {"sector": "Banking"}, {"sharesDiluted": None}):
+            with self.assertRaises(ValueError):
+                valued(**bad)
+
+    def test_report_names_the_price_and_its_limits(self):
+        book = valued()
+        draft = "\n".join("## " + s for s in book["requiredSections"]) + "\nAt a share price of {{price}} the market assumes {{fcf.growth10}}."
+        self.assertEqual(report.check(draft, book), [])
+        page = report.render(draft, book)
+        self.assertIn("not a price target", page.split("<h2>")[0])
+        self.assertIn("entered by the user on 2026-12-24", page)
+        for words in ("The shares look cheap.", "Fair value is higher.", "The stock is undervalued.", "Investors should buy.", "There is upside."):
+            self.assertTrue(report.check(draft + "\n" + words, book), words)
+
+    def test_no_report_gives_advice(self):
+        for words in ("The stock is overvalued.", "We recommend buying.", "Hold the shares."):
+            self.assertTrue(report.check(GOOD + "\n" + words, build()), words)
+
+
 if __name__ == "__main__":
     unittest.main()
