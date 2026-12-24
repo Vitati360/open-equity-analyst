@@ -164,5 +164,52 @@ class Render(unittest.TestCase):
         self.assertNotIn("javascript:", report.render(GOOD, build(unsafe)))
 
 
+def year(number, revenue, margin, buyback, main):
+    return {"fiscalYear": number, "fiscalPeriod": "FY", "periodEnd": "%d-12-31" % number, "filedAt": "%d-02-10" % (number + 1),
+            "summaryFinancials": {"revenue": revenue, "ebitdaMargin": margin, "shareBuybacks": buyback},
+            "segmentDetails": {"pumps": revenue * 0.3, "valves": revenue * 0.1, "total": revenue, "a": revenue * 0.6, "b": revenue * 0.4, "c": revenue * 0.6, "d": revenue * 0.4},
+            "sources": {"main": main, "other": {}}}
+
+
+class Snapshot(unittest.TestCase):
+    def setUp(self):
+        self.metrics = copy.deepcopy(METRICS)
+        self.metrics[0]["metrics"].append({"key": "shareBuybacks", "label": "Share Buybacks", "unitClass": "MONETARY", "unit": None})
+        money = {"unitClass": "MONETARY", "unit": None}
+        self.metrics[1]["metrics"] = [
+            {"key": "pumps", "label": "Pumps", "table": "Sales by Region", **money},
+            {"key": "valves", "label": "Valves", "table": "Sales by Region", **money},
+            {"key": "a", "label": "A", "table": "Sales by Product", **money}, {"key": "b", "label": "B", "table": "Sales by Product", **money},
+            {"key": "c", "label": "A", "table": "Sales by Product (Details)", **money}, {"key": "d", "label": "B", "table": "Sales by Product (Details)", **money},
+        ]
+        self.financials = {"displayCurrency": "USD", "documents": FINANCIALS["documents"], "annualReports": [
+            year(2025, 1210e6, 0.22, -40e6, 0), year(2024, 900e6, 0.1, -30e6, 1), year(2023, 1000e6, 0.2, -20e6, 1), year(2021, 10e6, 0.2, 0, 1)]}
+        self.book = facts.build_snapshot(PROFILE, self.metrics, self.financials)
+
+    def test_yearly_growth(self):
+        self.assertEqual(self.book["facts"]["revenue.change"]["display"], "10.0% a year")
+        self.assertEqual(self.book["facts"]["ebitdaMargin.change"]["display"], "2.0 pp")
+
+    def test_stops_at_a_missing_year(self):
+        self.assertEqual(self.book["prior"], "FY2023")
+        self.assertNotIn("revenue.2021", self.book["facts"])
+
+    def test_partial_table_is_named_and_comes_last(self):
+        titles = [t["title"] for t in self.book["tables"] if t["id"].startswith("segments")]
+        self.assertEqual(titles, ["Sales by Product", "Sales by Region (part of the company only)"])
+
+    def test_money_paid_out_reads_naturally(self):
+        self.assertEqual(self.book["facts"]["shareBuybacks.2025"]["display"], "-$40.0m")
+        draft = "\n".join("## " + s for s in self.book["requiredSections"]) + "\nIt spent {{shareBuybacks.2025}} on buybacks."
+        self.assertEqual(report.check(draft, self.book), [])
+        page = report.render(draft, self.book)
+        self.assertIn("It spent $40.0m", page)
+        self.assertIn("Example &amp; Sons: company snapshot", page)
+
+    def test_one_year_is_not_enough(self):
+        with self.assertRaises(ValueError):
+            facts.build_snapshot(PROFILE, self.metrics, {**self.financials, "annualReports": self.financials["annualReports"][:1]})
+
+
 if __name__ == "__main__":
     unittest.main()

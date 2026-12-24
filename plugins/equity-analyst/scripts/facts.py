@@ -13,8 +13,17 @@ EARNINGS_METRICS = [
     "net_profit_to_parent", "epsDiluted", "cashFromOperations", "capitalExpenditure",
     "freeCashFlow", "cashAndEquivalents", "totalDebt", "netDebt",
 ]
+SNAPSHOT_YEARS = 5
+SNAPSHOT_TABLES = [
+    ("growth", "Growth", ["revenue", "ebitda", "net_profit_to_parent", "epsDiluted"]),
+    ("profitability", "Profitability", ["grossMargin", "ebitdaMargin", "ebitMargin", "netProfitMargin", "roic", "roe"]),
+    ("cash", "Cash", ["cashFromOperations", "capitalExpenditure", "freeCashFlow", "fcfConversion", "dividendsPaidCf", "shareBuybacks"]),
+    ("debt", "Debt", ["cashAndEquivalents", "totalDebt", "netDebt", "netDebtToEbitda", "eBITDAInterestExpenseX"]),
+]
 TREND_METRICS = ["revenue", "ebitdaMargin", "freeCashFlow"]
 TREND_QUARTERS = 5
+# Stored as negative because money leaves the company.
+OUTFLOWS = {"dividendsPaidCf", "shareBuybacks"}
 MAX_TABLES = 5
 MAX_ROWS = 10
 
@@ -45,6 +54,8 @@ def display(value, unit_class, unit, currency):
 
 
 def period_name(report):
+    if report["fiscalPeriod"] == "FY":
+        return "FY%s" % report["fiscalYear"]
     return "%s %s" % (report["fiscalPeriod"], report["fiscalYear"])
 
 
@@ -94,6 +105,8 @@ class FactBook:
             "kind": "calculated" if meta.get("calculated") else "reported",
             "sources": [source],
         }
+        if key in OUTFLOWS:
+            self.facts[fact_id]["outflow"] = True
         return self.facts[fact_id]
 
     def change(self, fact_id, now, prior, meta):
@@ -123,6 +136,22 @@ class FactBook:
         }
         return self.facts[fact_id]
 
+    def yearly(self, fact_id, first, last, years, meta):
+        """Average yearly growth for amounts, total change in points for percentages."""
+        if meta.get("unitClass") == "DIMENSIONLESS":
+            if meta.get("unit") == "unscaled":
+                return None
+            fact = self.change(fact_id, last, first, meta)
+        elif first["value"] > 0 and last["value"] > 0:
+            fact = self.change(fact_id, last, first, meta)
+            fact["value"] = ((last["value"] / first["value"]) ** (1.0 / years) - 1) * 100
+            text = "%.1f%%" % fact["value"]
+            fact["display"] = (text[1:] if text == "-0.0%" else text) + " a year"
+        else:
+            return None
+        fact["label"] = "%s, change from %s to %s" % (last["label"], first["period"], last["period"])
+        return fact
+
     def row(self, prefix, now_report, prior_report, section, key):
         now = self.reported(prefix + ".now", now_report, section, key)
         if not now:
@@ -146,6 +175,56 @@ def pick_quarters(reports):
         if prior and _is_number(summary.get("revenue")) and _is_number(prior.get(SUMMARY, {}).get("revenue")):
             return by_period[(year, quarter)], prior
     raise ValueError("This company has no quarter with revenue here that can be compared with a year earlier.")
+
+
+def _covers_part(book, now, keys, revenue):
+    """True when a sales table clearly adds up to less than the company's revenue."""
+    if not _is_number(revenue):
+        return False
+    totals = [now[SEGMENTS][k] for k in keys if book.meta[SEGMENTS][k]["label"].lower().startswith("total")]
+    covered = max(totals) if totals else sum(now[SEGMENTS][k] for k in keys)
+    return covered < revenue * 0.95
+
+
+def segment_tables(book, now, prior, heads, notes):
+    """Segment tables, sales first. Rows whose table is unknown are left out: they cannot be told apart."""
+    groups = {}
+    for key, meta in book.meta.get(SEGMENTS, {}).items():
+        if meta.get("table") and _is_number(now.get(SEGMENTS, {}).get(key)):
+            groups.setdefault(meta["table"], []).append(key)
+    if now.get(SEGMENTS) and not groups:
+        notes.append("Segment figures were left out: the data does not say which table they belong to.")
+    revenue = now.get(SUMMARY, {}).get("revenue")
+    ranked, seen = [], set()
+    for name, keys in groups.items():
+        values = frozenset(now[SEGMENTS][k] for k in keys)
+        if len(values) > 1 and values in seen:  # filings often print one table twice
+            continue
+        seen.add(values)
+        is_sales = "revenue" in name.lower() or ("sales" in name.lower() and "cost of" not in name.lower())
+        partial = is_sales and _covers_part(book, now, keys, revenue)
+        ranked.append((0 if is_sales and not partial else 1 if is_sales else 2,
+                       name + (" (part of the company only)" if partial else ""), keys))
+    ranked.sort(key=lambda t: t[0])
+    tables = []
+    for number, (_, name, keys) in enumerate(ranked[:MAX_TABLES], 1):
+        keys.sort(key=lambda k: -abs(now[SEGMENTS][k]))
+        rows = [book.row("seg%d.%d" % (number, i), now, prior, SEGMENTS, k) for i, k in enumerate(keys[:MAX_ROWS], 1)]
+        tables.append({"id": "segments-%d" % number, "title": name, "heads": heads, "rows": [r for r in rows if r]})
+    return tables
+
+
+def kpi_table(book, now, prior, heads):
+    rows = [book.row("kpi." + key, now, prior, KPIS, key) for key in book.meta.get(KPIS, {})]
+    rows = [r for r in rows if r]
+    return [{"id": "kpis", "title": "Operating KPIs", "heads": heads, "rows": rows}] if rows else []
+
+
+def finish_notes(book, notes):
+    if book.unsourced:
+        notes.append("Left out because no source filing is recorded: " + ", ".join(sorted(book.unsourced)) + ".")
+    if not any("document" in s for f in book.facts.values() for s in f["sources"]):
+        notes.append("Filing links are not available, so sources show the filing date only.")
 
 
 def build_earnings(profile, metric_sections, financials):
@@ -180,30 +259,12 @@ def build_earnings(profile, metric_sections, financials):
             trend.append({"label": book.meta[SUMMARY][key]["label"], "cells": cells})
     tables.append({"id": "trend", "title": "Last quarters", "heads": [period_name(r) for r in run], "rows": trend})
 
-    groups = {}
-    for key, meta in book.meta.get(SEGMENTS, {}).items():
-        if meta.get("table") and _is_number(now.get(SEGMENTS, {}).get(key)):
-            groups.setdefault(meta["table"], []).append(key)
-    if now.get(SEGMENTS) and not groups:
-        notes.append("Segment figures were left out: the data does not say which table they belong to.")
-    ranked = sorted(groups.items(), key=lambda g: ("revenue" not in g[0].lower() and "sales" not in g[0].lower()))
-    for number, (name, keys) in enumerate(ranked[:MAX_TABLES], 1):
-        keys.sort(key=lambda k: -abs(now[SEGMENTS][k]))
-        rows = [book.row("seg%d.%d" % (number, i), now, prior, SEGMENTS, k) for i, k in enumerate(keys[:MAX_ROWS], 1)]
-        tables.append({"id": "segments-%d" % number, "title": name, "heads": heads, "rows": [r for r in rows if r]})
-
-    rows = [book.row("kpi." + key, now, prior, KPIS, key) for key in book.meta.get(KPIS, {})]
-    rows = [r for r in rows if r]
-    if rows:
-        tables.append({"id": "kpis", "title": "Operating KPIs", "heads": heads, "rows": rows})
-
-    if book.unsourced:
-        notes.append("Left out because no source filing is recorded: " + ", ".join(sorted(book.unsourced)) + ".")
-    linked = any("document" in s for f in book.facts.values() for s in f["sources"])
-    if not linked:
-        notes.append("Filing links are not available, so sources show the filing date only.")
+    tables += segment_tables(book, now, prior, heads, notes)
+    tables += kpi_table(book, now, prior, heads)
+    finish_notes(book, notes)
     return {
         "skill": "earnings-review",
+        "title": "%s earnings review" % period_name(now),
         "company": profile,
         "currency": book.currency,
         "period": period_name(now),
@@ -214,4 +275,59 @@ def build_earnings(profile, metric_sections, financials):
         "tables": [t for t in tables if t["rows"]],
         "notes": notes,
         "requiredSections": ["Summary", "Results", "Cash and debt", "What to watch"],
+    }
+
+
+def build_snapshot(profile, metric_sections, financials):
+    by_year = {r["fiscalYear"]: r for r in financials.get("annualReports") or [] if _is_number(r.get(SUMMARY, {}).get("revenue"))}
+    if not by_year or max(by_year) - 1 not in by_year:
+        raise ValueError("This company does not have two full years of revenue here to compare.")
+    last = max(by_year)
+    years = [last]
+    while len(years) < SNAPSHOT_YEARS and years[0] - 1 in by_year:  # no gaps, or yearly growth is wrong
+        years.insert(0, years[0] - 1)
+    book = FactBook(financials, metric_sections)
+    run = [by_year[y] for y in years]
+    tables, notes, missing = [], [], []
+
+    for table_id, title, keys in SNAPSHOT_TABLES:
+        rows = []
+        for key in keys:
+            meta = book.meta.get(SUMMARY, {}).get(key)
+            cells = ["%s.%s" % (key, r["fiscalYear"]) if book.reported("%s.%s" % (key, r["fiscalYear"]), r, SUMMARY, key) else None for r in run]
+            if not any(cells):
+                missing.append(meta["label"] if meta else key)
+                continue
+            change = None
+            if cells[0] and cells[-1] and book.yearly(key + ".change", book.facts[cells[0]], book.facts[cells[-1]], len(run) - 1, meta):
+                change = key + ".change"
+            rows.append({"label": meta["label"], "cells": cells + [change]})
+        tables.append({"id": table_id, "title": title, "heads": [period_name(r) for r in run] + ["Change"], "rows": rows})
+
+    now, prior = run[-1], run[-2]
+    heads = [period_name(now), period_name(prior), "Change"]
+    segments = segment_tables(book, now, prior, heads, notes)
+    tables += segments + kpi_table(book, now, prior, heads)
+    if missing:
+        notes.append("Not available for this company: " + ", ".join(missing) + ".")
+    if len(run) > 2:
+        notes.append("Yearly change compares %s with %s only; the years between can differ a lot." % (period_name(run[0]), period_name(now)))
+    notes.append("Covers full years up to %s. Newer quarters are not included." % period_name(now))
+    finish_notes(book, notes)
+    sections = ["In short", "Growth", "Profitability", "Cash", "Debt", "What to watch"]
+    if any(t["rows"] for t in segments):
+        sections.insert(5, "Where the money comes from")
+    return {
+        "skill": "company-snapshot",
+        "title": "company snapshot",
+        "company": profile,
+        "currency": book.currency,
+        "period": period_name(now),
+        "periodEnd": now.get("periodEnd"),
+        "prior": period_name(run[0]),
+        "documents": book.documents,
+        "facts": book.facts,
+        "tables": [t for t in tables if t["rows"]],
+        "notes": notes,
+        "requiredSections": sections,
     }

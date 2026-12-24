@@ -12,6 +12,7 @@ TABLE = re.compile(r"^\[\[([a-z0-9-]+)\]\]$")
 ALLOWED = re.compile(r"\b(?:Q[1-4]\s+(?:FY\s?)?20\d\d|Q[1-4]|FY\s?20\d\d|20\d\d|10-[KQ]|8-K|20-F|6-K)\b")
 NUMBER_WORDS = re.compile(r"\b(doubled|tripled|quadrupled|halved|(?:hundred|thousand|million|billion|trillion)s?|per ?cent|percentage points?)\b", re.I)
 NO_DATA = re.compile(r"\b(consensus|analysts? expect\w*|(?:beat|miss\w*|above|below|topp\w*) (?:the )?(?:estimates|expectations|forecasts)|(?:share|stock) price|price target|management (?:said|expects|noted|attributed))\b", re.I)
+PAID = re.compile(r"\b(paid|spent|returned|bought back|repurchased|of|by|to|was|were|totall?ed)\s*$", re.I)
 UP = re.compile(r"\b(rose|grew|increased|climbed|gained|expanded|up)(?:\s+(?:by|to))?\s*$", re.I)
 DOWN = re.compile(r"\b(fell|declined|decreased|dropped|shrank|contracted|narrowed|slipped|down)(?:\s+by)?\s*$", re.I)
 
@@ -117,6 +118,8 @@ def _inline(text, book, sources):
         shown = fact["display"]
         if fact["kind"] == "change" and DOWN.search(text[: match.start()]):
             shown = shown.lstrip("-")
+        elif fact.get("outflow") and PAID.search(text[: match.start()]):
+            shown = shown.lstrip("-")
         out.append(html.escape(before))
         out.append("%s%s" % (html.escape(shown), sources.refs(fact)))
         last = match.end()
@@ -172,10 +175,10 @@ def render(draft, book):
     flush()
 
     company = book["company"]
-    title = "%s: %s earnings review" % (company["name"], book["period"])
+    title = "%s: %s" % (company["name"], book["title"])
     meta = " · ".join(str(x) for x in (
         "%s: %s" % (company.get("exchange") or "Ticker", company["ticker"].upper()),
-        company.get("sector"), "Quarter ended %s" % book["periodEnd"] if book.get("periodEnd") else None) if x)
+        company.get("sector"), "%s, ended %s" % (book["period"], book["periodEnd"]) if book.get("periodEnd") else None) if x)
     notes = "".join("<p class=notes>%s</p>" % html.escape(n) for n in book["notes"])
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'

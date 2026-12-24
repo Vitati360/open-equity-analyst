@@ -2,7 +2,8 @@
 """Commands the skills use.
 
   analyst.py login                       save your Vitati360 API key
-  analyst.py earnings TICKER             fetch data and list the facts to write with
+  analyst.py earnings TICKER             latest quarter: fetch data, list the facts to write with
+  analyst.py snapshot TICKER             last five full years: the same
   analyst.py report FACTS DRAFT          check the draft and write the HTML report
 """
 import argparse
@@ -28,29 +29,36 @@ def cmd_login(_args):
     print("Saved to %s" % api.KEY_FILE)
 
 
-def cmd_earnings(args):
+def find_company(args):
     path = api.company_path(args.ticker, args.country)
     try:
-        profile = api.get(path)
+        return path, api.get(path)
     except api.ApiError as error:
         if "not found" not in str(error) or len(args.ticker) < 2:
             raise
         found = api.get("/companies", q=args.ticker, limit=5)
         names = ", ".join("%s (%s, %s)" % (c["name"], c["ticker"].upper(), c["country"]) for c in found)
         raise api.ApiError("No company with ticker %s.%s" % (args.ticker.upper(), " Did you mean: %s?" % names if names else "")) from None
+
+
+def cmd_facts(args):
+    path, profile = find_company(args)
     financials = api.get(
-        path + "/financials", period="quarterly", fromYear=date.today().year - 3, include="sources",
+        path + "/financials", period=args.period, fromYear=date.today().year - args.years, include="sources",
         sections=",".join((facts.SUMMARY, facts.SEGMENTS, facts.KPIS)),
     )
-    book = facts.build_earnings(profile, api.get(path + "/metrics"), financials)
+    show(args.build(profile, api.get(path + "/metrics"), financials), args.command)
 
+
+def show(book, kind):
+    """Saves the facts and prints them for the writer."""
     OUT.mkdir(exist_ok=True)
-    safe = re.sub(r"[^A-Za-z0-9.-]", "_", profile["ticker"].upper())
-    stem = "%s-%s-earnings" % (safe, book["period"].replace(" ", "-"))
+    safe = re.sub(r"[^A-Za-z0-9.-]", "_", book["company"]["ticker"].upper())
+    stem = "%s-%s-%s" % (safe, book["period"].replace(" ", "-"), kind)
     target = OUT / (stem + ".facts.json")
     target.write_text(json.dumps(book, indent=1, ensure_ascii=False), encoding="utf-8")
 
-    print("%s, %s against %s" % (profile["name"], book["period"], book["prior"]))
+    print("%s, %s compared with %s" % (book["company"]["name"], book["period"], book["prior"]))
     print("Facts file: %s\nWrite the draft to: %s\n" % (target, OUT / (stem + ".draft.md")))
     for table in book["tables"]:
         print("[[%s]] %s" % (table["id"], table["title"]))
@@ -81,10 +89,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("login").set_defaults(run=cmd_login)
-    earnings = commands.add_parser("earnings")
-    earnings.add_argument("ticker")
-    earnings.add_argument("--country", default="us")
-    earnings.set_defaults(run=cmd_earnings)
+    # Years to ask for: one more than needed, because the newest year may not be filed yet.
+    for name, build, period, years in (("earnings", facts.build_earnings, "quarterly", 3),
+                                       ("snapshot", facts.build_snapshot, "annual", facts.SNAPSHOT_YEARS + 1)):
+        command = commands.add_parser(name)
+        command.add_argument("ticker")
+        command.add_argument("--country", default="us")
+        command.set_defaults(run=cmd_facts, build=build, period=period, years=years)
     publish = commands.add_parser("report")
     publish.add_argument("facts")
     publish.add_argument("draft")

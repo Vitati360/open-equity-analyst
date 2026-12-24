@@ -6,15 +6,16 @@ Ask how a company's quarter went and get a report you can share. Every figure co
 the company's filings and is numbered back to its source. If the AI types a number itself,
 or uses one with no source, the report is refused.
 
-> **Early version.** One skill so far. For information only, not investment advice.
+> **Early version.** Two skills so far. For information only, not investment advice.
 
 ## Skills
 
 | Skill | What you get |
 |---|---|
 | `earnings-review` | The latest quarter against a year earlier: results, segments, KPIs, cash and debt, and what to watch |
+| `company-snapshot` | The last five full years: growth, profitability, cash, debt, and where the money comes from |
 
-Planned: company snapshot, peer comparison, segment and KPI trends, valuation at your price,
+Planned: peer comparison, segment and KPI trends, valuation at your price,
 and investor-style checklists.
 
 ## Install in Claude Code
@@ -35,6 +36,8 @@ python3 plugins/equity-analyst/scripts/analyst.py login
 Or set `VITATI360_API_KEY`. The key is sent only to the Vitati360 API. Then ask:
 
 > How was Cummins' latest quarter?
+>
+> Give me a snapshot of Cummins.
 
 Reports are saved in `equity-analyst-reports/` in your current folder.
 
